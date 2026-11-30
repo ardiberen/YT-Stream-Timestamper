@@ -128,7 +128,7 @@ build.bat
 
 Output: `dist\StreamTimestamper\StreamTimestamper.exe`. Zip that whole folder to share it. Ignore the `build\` folder, which is PyInstaller scratch space.
 
-Bump `APP_VERSION` in `version.py` for each build you hand out. New yt-dlp versions are released automatically by `.github/workflows/ytdlp-watch.yml` (it raises the last number of the version itself, or releases the version already on `main` if that one isn't released yet). To change the icon, run `python assets\make_icon.py your-image.png`.
+Bump `APP_VERSION` in `version.py` for each build you hand out. New yt-dlp versions are released automatically by `.github/workflows/ytdlp-watch.yml` (it raises the last number of the version itself, or releases the version already on `main` if that one isn't released yet). For a version with changes made by hand, put its release notes in `.github/release-notes/v<version>.md`; the automatic release uses them. To change the icon, run `python assets\make_icon.py your-image.png`.
 
 ## Run from source
 

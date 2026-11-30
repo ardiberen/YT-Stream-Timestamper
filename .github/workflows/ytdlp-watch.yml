@@ -34,6 +34,7 @@ jobs:
       version: ${{ steps.check.outputs.version }}
       ytdlp: ${{ steps.check.outputs.ytdlp }}
       bump: ${{ steps.check.outputs.bump }}
+      notes: ${{ steps.notes.outputs.notes }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
         with:
@@ -49,6 +50,31 @@ jobs:
           git tag -l > tags.txt
           python3 -I .github/scripts/ytdlp_watch.py latest-build-versions.txt tags.txt | tee -a "$GITHUB_OUTPUT"
           grep '^reason=' "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2- >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Write the release notes
+        id: notes
+        if: steps.check.outputs.need == 'true'
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+          YTDLP: ${{ steps.check.outputs.ytdlp }}
+        run: |
+          # .github/release-notes/v<version>.md, if there is one, holds the notes for changes made by hand
+          own=".github/release-notes/v$VERSION.md"
+          {
+            echo "notes<<END_OF_NOTES"
+            if [ -f "$own" ]; then
+              cat "$own"
+              echo "- yt-dlp (the part that talks to YouTube) is $YTDLP."
+            else
+              echo "## What's new in $VERSION"
+              echo "- Updated yt-dlp (the part that talks to YouTube) to $YTDLP, so the app keeps working after YouTube's latest changes."
+              echo
+              echo "This release was made automatically after the app's tests and a test build passed with the new yt-dlp."
+            fi
+            echo
+            echo "To update: download the zip below, delete your old app folder, and unzip the new one. Your settings and results are kept."
+            echo "END_OF_NOTES"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Tag the new version
         if: steps.check.outputs.need == 'true'
@@ -78,13 +104,7 @@ jobs:
     with:
       tag: v${{ needs.check.outputs.version }}
       ytdlp_version: ${{ needs.check.outputs.ytdlp }}
-      notes: |
-        ## What's new in ${{ needs.check.outputs.version }}
-        - Updated yt-dlp (the part that talks to YouTube) to ${{ needs.check.outputs.ytdlp }}, so the app keeps working after YouTube's latest changes.
-
-        This release was made automatically after the app's tests and a test build passed with the new yt-dlp.
-
-        To update: download the zip below, delete your old app folder, and unzip the new one. Your settings and results are kept.
+      notes: ${{ needs.check.outputs.notes }}
 
   finish:
     needs: [check, build]
