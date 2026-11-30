@@ -223,6 +223,10 @@ class FakeRunTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.logs = []
         self.orig_dl, self.orig_gen = core.download_text, core.generate
+        self.orig_rw = core.rewrite_summaries
+        self.rewrites = []
+        core.rewrite_summaries = lambda key, model, items: self.rewrites.append((model, items)) or \
+            [x["summary"] for x in items]  # unchanged unless a test says otherwise
         core.download_text = lambda url, retries=3, stop=None: json.dumps(
             {"events": [{"tStartMs": 5000, "segs": [{"utf8": "caller one"}]}]})
         self.calls = []
@@ -235,6 +239,7 @@ class FakeRunTests(unittest.TestCase):
 
     def tearDown(self):
         core.download_text, core.generate = self.orig_dl, self.orig_gen
+        core.rewrite_summaries = self.orig_rw
         self.tmp.cleanup()
 
     def make(self, urls, **kw):
@@ -255,6 +260,36 @@ class FakeRunTests(unittest.TestCase):
         r._fetch_info = lambda url: infos[url.rsplit("=", 1)[1]]
         r._list_entries = lambda url: [{"id": "aaaaaaaaaaa"}, {"id": "bbbbbbbbbbb"}]
         return r
+
+    def test_audio_format_note(self):
+        p = Path(self.tmp.name, "a.webm")
+        p.write_bytes(b"0" * 4_100_000)
+        self.assertEqual(core.audio_format_note({"format_id": "249", "ext": "webm", "protocol": "https", "abr": 49.7,
+                                                 "filesize": 41_000_000}, p),
+                         "Audio version: 249 (webm, https, 50 kbps); downloaded 4.1 MB of about 41.0 MB")
+        self.assertEqual(core.audio_format_note({"format_id": "139"}, p), "Audio version: 139; downloaded 4.1 MB")
+        self.assertEqual(core.audio_format_note({}), "Audio version: ?")
+
+    def test_partial_audio_goes_on_the_waiting_list(self):
+        import transcribe
+        orig = transcribe.media_duration
+        try:
+            r = self.make("aaaaaaaaaaa")
+            audio = Path(self.tmp.name, "a.m4a")
+            for got, dur, live, ok in ((660, 7200, None, False),  # 11 min of a 2 h stream: partial
+                                       (7150, 7200, None, True),  # whole stream (lengths differ slightly)
+                                       (660, 0, "post_live", True),  # unknown length: can't tell, warn only
+                                       (None, 7200, None, True)):  # unreadable length: let Whisper try
+                audio.write_bytes(b"x")
+                transcribe.media_duration = lambda path, got=got: got
+                r.waiting.clear()
+                self.assertEqual(r._audio_complete("vid", "T", audio, dur, live), ok, (got, dur))
+                self.assertEqual(audio.exists(), ok)
+                self.assertEqual(r.waiting, [] if ok else [("vid", "T")])
+            self.assertTrue(any("only 00:11:00 of this 02:00:00 stream" in m for _, m in self.logs), self.logs)
+            self.assertTrue(any("still processing it" in m for _, m in self.logs))
+        finally:
+            transcribe.media_duration = orig
 
     def test_flow(self):
         urls = ("https://youtu.be/aaaaaaaaaaa\nbbbbbbbbbbb\nccccccccccc\nddddddddddd\n"
@@ -1586,6 +1621,124 @@ class OverlapWarningTests(unittest.TestCase):
         self.assertFalse(hasattr(core, "repair_overlaps"))
 
 
+def _transcript(hours, every=15, said=None):
+    """[HH:MM:SS] lines every `every` seconds; said: {seconds: text} at those times."""
+    said = said or {}
+    return [f"[{core.fmt_ts(t)}] {said.get(t, 'talk')}" for t in range(0, int(hours * 3600), every)]
+
+
+RESULT = ("Timestamps:\n\n00:00 – Intro\n\n"
+          "00:08:41 – Beverly Portman – Born-again Christian – Length: ~21 minutes – Beverly discusses her faith "
+          "and the violent stories in the Bible.\n\n"
+          "01:37:45 – Sephu – Theist – Length: ~31 minutes – Sephu calls in to present contingency and "
+          "act-and-potency arguments for God.\n\n.\n")
+
+
+class TopicSummaryTests(unittest.TestCase):
+    FORM = {"summary_on": True, "length_on": True, "name_on": True, "detail_on": True, "separator": "–"}
+
+    def test_find_and_replace_only_the_summaries(self):
+        found = core.summary_fields(RESULT, self.FORM)
+        self.assertEqual([(about, old[:14]) for _, about, old in found],
+                         [("Beverly Portman – Born-again Christian", "Beverly discus"), ("Sephu – Theist", "Sephu calls in")])
+        out = core.replace_summaries(RESULT, self.FORM, found, ["Faith and violent Bible stories",
+                                                                "Contingency and act-and-potency arguments for God"])
+        self.assertEqual(out, RESULT.replace("Beverly discusses her faith and the violent stories in the Bible.",
+                                             "Faith and violent Bible stories")
+                         .replace("Sephu calls in to present contingency and act-and-potency arguments for God.",
+                                  "Contingency and act-and-potency arguments for God"))  # times untouched
+        self.assertEqual(core.summary_fields(RESULT, {**self.FORM, "summary_on": False}), [])
+        self.assertEqual(core.clean_summary("  faith and   doubt. "), "Faith and doubt")
+
+
+class LitePartsTests(unittest.TestCase):
+    def test_split_long_transcripts_into_overlapping_parts(self):
+        self.assertEqual(len(core.split_transcript_parts(_transcript(2))), 1)  # up to ~2 h: one read
+        parts = core.split_transcript_parts(_transcript(7))
+        self.assertEqual(len(parts), 5)
+        starts = [p[0][1:9] for p in parts]
+        self.assertEqual(starts, ["00:00:00", "01:20:00", "02:40:00", "04:00:00", "05:20:00"])
+        self.assertEqual(parts[0][-1][1:9], "01:29:45")  # 90 min parts, 10 min shared with the next
+        self.assertEqual(parts[-1][-1][1:9], "06:59:45")  # the short remainder joined the last part
+        self.assertEqual(len(core.split_transcript_parts(_transcript(2.2))), 2)
+
+    def test_merge_parts(self):
+        def seg(a, b, name):
+            return {"start": a * 60, "end": b * 60 if b is not None else None, "name": name, "detail": "",
+                    "summary": ""}
+        part1 = [seg(10, 40, "Ann"), seg(80, 90, "Sephu")]  # Sephu cut at part 1's end (1:30)
+        part2 = [seg(80, 111, "Sefu"), seg(130, 160, "Bo"), seg(150, 170, "Cy")]  # same call, spelled differently
+        merged = core.merge_part_segments([part1, part2])
+        self.assertEqual([(x["name"], x["start"] // 60, x["end"] // 60) for x in merged],
+                         [("Ann", 10, 40), ("Sefu", 80, 111), ("Bo", 130, 160), ("Cy", 150, 170)])  # same-part kept
+        # a call seen whole in both parts (in the overlap) is listed once
+        self.assertEqual(len(core.merge_part_segments([[seg(82, 88, "Dee")], [seg(82, 89, "Dee")]])), 1)
+
+
+class LitePartsRunTests(LiteHelperRunTests):
+    def test_long_stream_is_read_in_parts_and_nothing_in_the_middle_is_lost(self):
+        callers = {h * 3600 + 600: f"caller{h}" for h in range(7)}  # a caller 10 min into every hour
+        lines = _transcript(7, said={t: f"welcome {n}" for t, n in callers.items()})
+        sent = []
+
+        def fake_json(key, model, system, contents, thinking=True):
+            seen = [n for t, n in callers.items() if f"welcome {n}" in contents.split("DRAFT LIST")[0]]
+            sent.append(("DRAFT LIST" in contents, "part " in contents.split("Transcript")[0], seen))
+            return json.dumps({"segments": [{"start": core.fmt_ts(t), "end": core.fmt_ts(t + 1800), "name": n}
+                                            for t, n in callers.items() if n in seen]})
+        core.generate_json, orig = fake_json, core.generate_json
+        self.addCleanup(lambda: setattr(core, "generate_json", orig))
+        r = self.make("aaaaaaaaaaa", form=LiteHelperTests.FORM)
+        r.cfg.model = r._model = "gemini-3.5-flash-lite"
+        text = r._ask_with_helper("\n".join(lines), 7 * 3600)
+        self.assertEqual(len(sent), 10)  # 5 parts x (find + check)
+        self.assertTrue(all(told for _, told, _ in sent))  # each request says which part it is
+        for n in callers.values():
+            self.assertEqual(text.count(n), 1, text)  # every caller once, none lost in the middle
+        self.assertTrue(any("5 overlapping parts" in m for _, m in self.logs), self.logs)
+
+
+class TopicSummaryRunTests(FakeRunTests):
+    def run_with(self, rewrite, **kw):
+        core.generate = lambda key, model, system, transcript: RESULT
+        if rewrite is not None:
+            core.rewrite_summaries = rewrite
+        r = self.make("aaaaaaaaaaa", form=TopicSummaryTests.FORM, model_choices=("m", "gemini-3.5-flash-lite"), **kw)
+        sent = []
+        r._on_gemini = lambda event, model: sent.append((event, model))
+        sm = r.run()
+        return Path(sm["saved"][0]).read_text(encoding="utf-8") if sm["saved"] else "", sent
+
+    def test_summaries_shortened_with_flash_lite(self):
+        seen = []
+
+        def rewrite(key, model, items):
+            seen.append((model, items))
+            return ["faith and violent Bible stories.", "Contingency and act-and-potency arguments for God"]
+        text, sent = self.run_with(rewrite)
+        self.assertIn("– Length: ~21 minutes – Faith and violent Bible stories\n", text)
+        self.assertIn("01:37:45 – Sephu – Theist – Length: ~31 minutes – Contingency and act-and-potency", text)
+        self.assertEqual(seen[0][0], "gemini-3.5-flash-lite")  # never the main model's few daily requests
+        self.assertEqual(seen[0][1][1], {"about": "Sephu – Theist", "summary": RESULT.split(" – ")[-1].split("\n")[0]})
+        self.assertEqual(sent, [("sent", "m"), ("sent", "gemini-3.5-flash-lite")])
+
+    def test_problems_keep_the_original_summaries(self):
+        for rewrite in (lambda k, m, i: ["only one"],  # wrong count
+                        lambda k, m, i: (_ for _ in ()).throw(RuntimeError("400 INVALID_ARGUMENT"))):
+            text, _ = self.run_with(rewrite)
+            self.assertEqual(text, RESULT)
+            for f in Path(self.tmp.name).glob("*.txt"):
+                f.unlink()
+
+    def test_off_or_hand_edited_prompt_means_no_request(self):
+        text, sent = self.run_with(None, topic_summaries=False)
+        self.assertEqual((text, self.rewrites), (RESULT, []))
+        core.generate = lambda key, model, system, transcript: RESULT
+        r = self.make("aaaaaaaaaaa", skip_existing=False)  # hand-edited (Advanced) prompt: no form
+        r.run()
+        self.assertEqual(self.rewrites, [])
+
+
 class BusySwitchTests(LiteHelperRunTests):
     def test_switch_from_lite_skips_the_check_request_and_shows_progress(self):
         statuses = []
@@ -1598,6 +1751,22 @@ class BusySwitchTests(LiteHelperRunTests):
         self.assertEqual(sm["done"], 1, self.logs)
         self.assertEqual([m for m, _, _ in sent], ["gemini-3.5-flash-lite"] * 3 + ["gemini-3.8-flash"])  # no 2nd pass
         self.assertTrue(any("asking it now" in m for _, m in self.logs))
+
+    def test_switch_to_lite_uses_the_helper(self):
+        def busy(key, model, system, transcript):
+            raise RuntimeError("503 UNAVAILABLE. The model is overloaded.")
+        core.generate = busy
+        first = json.dumps(LiteHelperTests.LITE)
+        r, sent = self.make_lite([first, first], problem_choice="backup", backup_model="gemini-3.5-flash-lite")
+        r.cfg.model = r._model = "gemini-3.8-flash"
+        r._sleep = lambda s: None
+        sm = r.run()
+        self.assertEqual(sm["done"], 1, self.logs)
+        # the busy model's plain tries, then Flash-Lite with the helper: data request + checking request
+        self.assertEqual([(m, d) for m, d, _ in sent], [("gemini-3.5-flash-lite", False),
+                                                       ("gemini-3.5-flash-lite", True)])
+        self.assertTrue(any("Flash-Lite helper" in m for _, m in self.logs), self.logs)
+        self.assertIn("Kaya", Path(sm["saved"][0]).read_text(encoding="utf-8"))
 
     def test_waiting_clock(self):
         import time as _t
