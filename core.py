@@ -1075,6 +1075,9 @@ def build_ydl_opts(extra: list[str], deno_path: Optional[str], logger, base_args
         opts.pop("password", None)
         opts.pop("usenetrc", None)
         opts["logger"] = logger
+        # yt-dlp's command-line default ("only_download") makes a failed lookup return nothing instead of raising,
+        # which hides the reason (unavailable, members-only, login needed ...). Make every failure raise.
+        opts["ignoreerrors"] = False
         return opts
     raise RuntimeError(f"Could not set up yt-dlp: {last}")
 
@@ -1089,6 +1092,7 @@ class _YtLogger:
     def __init__(self, log):
         self.log = log
         self._explained = False
+        self.last_error = ""
 
     def warning(self, msg):
         if re.search(r"javascript runtime|ejs", msg, re.I):
@@ -1100,7 +1104,22 @@ class _YtLogger:
                          "fixes it (the app tells you when one is out).", "warn")
 
     def error(self, msg):
-        pass  # the raised DownloadError carries the same text
+        self.last_error = str(msg)  # normally the raised DownloadError carries the same text; kept just in case
+
+
+def error_place(e: BaseException) -> str:
+    """Where an unexpected error happened, e.g. "ValueError in core.py line 123 (_process_video)", for bug reports."""
+    import traceback
+
+    frames = traceback.extract_tb(e.__traceback__)
+    own = [f for f in frames if Path(f.filename).name in OWN_FILES] or frames
+    if not own:
+        return type(e).__name__
+    f = own[-1]
+    return f"{type(e).__name__} in {Path(f.filename).name} line {f.lineno} ({f.name})"
+
+
+OWN_FILES = {"core.py", "transcribe.py", "prompt_builder.py", "settings.py", "worklist.py", "usage.py"}
 
 
 def _flatten(info: dict) -> list[dict]:
@@ -1264,8 +1283,13 @@ class Runner:
     def _fetch_info(self, url: str) -> dict:
         import yt_dlp
 
-        with yt_dlp.YoutubeDL(self._opts([])) as ydl:
-            return ydl.extract_info(url, download=False)
+        opts = self._opts([])
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+        if not isinstance(info, dict):
+            why = getattr(opts.get("logger"), "last_error", "") or "YouTube sent back no details for this video"
+            raise RuntimeError(why)
+        return info
 
     def _list_entries(self, url: str) -> list[dict]:
         import yt_dlp
@@ -1891,7 +1915,7 @@ class Runner:
                         GeminiWait):
                     raise
                 except Exception as e:  # noqa: BLE001
-                    self.log(f"{key}: unexpected error: {e}", "error")
+                    self.log(f"{key}: unexpected error: {e} ({error_place(e)})", "error")
                     status, touched = "failed", kind == "video"
                 summary[status] += 1
                 if kind == "video":

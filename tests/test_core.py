@@ -509,6 +509,63 @@ class AccountSafetyTests(unittest.TestCase):
         self.assertEqual(opts["extractor_args"]["youtube"]["skip"], ["hls", "dash", "translated_subs"])
 
 
+class EmptyVideoInfoTests(FakeRunTests):
+    """yt-dlp can hand back nothing (None) for a video instead of raising; that must be a clear per-video failure."""
+
+    def test_options_make_failures_raise(self):
+        try:
+            import yt_dlp  # noqa: F401
+        except ImportError:
+            self.skipTest("yt-dlp not installed")
+        for base in (None, core.SAFE_AUDIO_ARGS):
+            opts = core.build_ydl_opts([], None, core._YtLogger(lambda *a: None), base)
+            self.assertIs(opts["ignoreerrors"], False)
+
+    def test_no_details_is_a_clear_failure(self):
+        import sys
+        import types
+
+        class FakeYDL:
+            def __init__(self, opts):
+                self.logger = opts["logger"]
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def extract_info(self, url, download=False):
+                self.logger.error("ERROR: [youtube] hPC9bES4qcQ: Requested format is not available")
+                return None
+
+        r = self.make("hPC9bES4qcQ")
+        del r._fetch_info  # use the real one
+        r._opts = lambda extra: {"logger": core._YtLogger(r.log)}
+        old = sys.modules.get("yt_dlp")
+        sys.modules["yt_dlp"] = types.SimpleNamespace(YoutubeDL=FakeYDL)
+        try:
+            sm = r.run()
+        finally:
+            if old is None:
+                sys.modules.pop("yt_dlp", None)
+            else:
+                sys.modules["yt_dlp"] = old
+        self.assertEqual(sm["failed"], 1)
+        text = "\n".join(m for _, m in self.logs)
+        self.assertIn("could not get video info", text)
+        self.assertIn("Requested format is not available", text)
+        self.assertNotIn("unexpected error", text)
+
+    def test_unexpected_error_says_where(self):
+        r = self.make("aaaaaaaaaaa")
+        r._fetch_info = lambda url: None  # a bug-shaped failure
+        sm = r.run()
+        self.assertEqual(sm["failed"], 1)
+        line = next(m for _, m in self.logs if "unexpected error" in m)
+        self.assertRegex(line, r"AttributeError in core\.py line \d+ \(_process_video\)")
+
+
 class SecurityTests(FakeRunTests):
     """Hardening: what the app will and won't fetch, and where secrets can leak."""
 
