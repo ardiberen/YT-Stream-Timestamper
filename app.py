@@ -133,10 +133,10 @@ class App(ctk.CTk):
         self.v_lite_helper = bv(value=bool(s.get("lite_helper", True)))
         self.v_topic_summaries = bv(value=bool(s.get("topic_summaries", True)))
         self.v_extra_calls = bv(value=bool(s.get("extra_calls", False)))
-        self.v_extra_min = sv(value=n(s.get("extra_calls_minutes", 15)))
+        self.v_extra_min = sv(value=n(s.get("extra_calls_minutes", 8)))
         self.v_extra_tag = sv(value=str(s.get("extra_calls_tag") or "Non-debate"))
         self.v_host_segments = bv(value=bool(s.get("host_segments", False)))
-        self.v_host_min = sv(value=n(s.get("host_segments_minutes", 3)))
+        self.v_host_min = sv(value=n(s.get("host_segments_minutes", 4)))
         self.v_backlog_url = sv(value="")
         self.v_backlog_day = sv(value=n(s.get("backlog_per_day", worklist.BACKLOG_PER_DAY)))
         self.v_backlog_model = sv(value=s.get("backlog_model") or "gemini-3.5-flash-lite")
@@ -209,6 +209,19 @@ class App(ctk.CTk):
             b.grid(row=i + 1, column=0, sticky="ew", padx=12, pady=3)
             self.nav_buttons[key] = b
 
+        # quick model choice (the same settings as Settings → AI requests)
+        mf = ctk.CTkFrame(sb, fg_color="transparent")
+        mf.grid(row=len(NAV) + 1, column=0, sticky="new", padx=18, pady=(22, 0))
+        mf.grid_columnconfigure(0, weight=1)
+        ui.label(mf, "AI model", 12, color=ui.MUTED).grid(row=0, column=0, sticky="w")
+        ctk.CTkComboBox(mf, values=ui.MODELS, variable=self.v_model, height=30, font=ui.font(12),
+                        command=lambda _v: self._side_models_changed()).grid(row=1, column=0, sticky="ew",
+                                                                           pady=(2, 10))
+        ui.label(mf, "Backup model", 12, color=ui.MUTED).grid(row=2, column=0, sticky="w")
+        ctk.CTkComboBox(mf, values=[NO_BACKUP] + ui.MODELS, variable=self.v_backup, height=30, font=ui.font(12),
+                        command=lambda _v: self._side_models_changed()).grid(row=3, column=0, sticky="ew",
+                                                                           pady=(2, 0))
+
         sb.grid_rowconfigure(len(NAV) + 1, weight=1)
         r = len(NAV) + 2
         self.side_key = ctk.CTkButton(sb, text="", anchor="w", height=30, fg_color="transparent",
@@ -217,6 +230,10 @@ class App(ctk.CTk):
         self.side_key.grid(row=r, column=0, sticky="ew", padx=12)
         ui.label(sb, f"   Version {ui.VERSION}", 11, color=ui.MUTED).grid(row=r + 1, column=0, sticky="ew",
                                                                          padx=12, pady=(8, 16))
+
+    def _side_models_changed(self):
+        """A model picked in the sidebar is saved right away (the Settings page shows the same choice)."""
+        self.persist()
 
     def show_page(self, key: str):
         for k, page in self.pages.items():
@@ -1077,6 +1094,15 @@ class App(ctk.CTk):
         else:
             self.banner_btn.grid_remove()
         self.banner.grid()
+        # CustomTkinter can skip drawing text that was set while the banner was hidden: lay the banner out, then
+        # set the text again so it's drawn
+        try:
+            self.update_idletasks()
+            self.banner_lbl.configure(text=text)
+            if button and command:
+                self.banner_btn.configure(text=button)
+        except Exception:  # noqa: BLE001  (never let a redraw problem stop a message)
+            pass
 
     def hide_banner(self):
         self._banner_visible = False

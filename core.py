@@ -132,10 +132,10 @@ class RunConfig:
     lite_helper: bool = True  # Flash-Lite models: segments as data + app-side tidying + a checking pass
     topic_summaries: bool = True  # guided form: shorten one-line summaries to just the topics (1 Flash-Lite request)
     extra_calls: bool = False  # Run page: also list other long calls (a separate Flash-Lite search)
-    extra_minutes: float = 15
+    extra_minutes: float = 8
     extra_tag: str = "Non-debate"
     host_segments: bool = False  # Run page: also list host monologues, announcements, wrap-up and results
-    host_minutes: float = 3
+    host_minutes: float = 4
     partial_dir: str = ""  # where a finished main list waits while its add-on steps can't be done ("" = output dir)
     problem_choice: str = "backup"  # model busy/out: ask | backup | wait | cancel
     out_today: tuple = ()  # models already out of today's requests (no request is sent to them)
@@ -172,10 +172,10 @@ class RunConfig:
             lite_helper=bool(s.get("lite_helper", True)),
             topic_summaries=bool(s.get("topic_summaries", True)),
             extra_calls=bool(s.get("extra_calls", False)),
-            extra_minutes=float(s.get("extra_calls_minutes", 15) or 15),
+            extra_minutes=float(s.get("extra_calls_minutes", 8) or 8),
             extra_tag=str(s.get("extra_calls_tag") or "Non-debate").strip() or "Non-debate",
             host_segments=bool(s.get("host_segments", False)),
-            host_minutes=float(s.get("host_segments_minutes", 3) or 3),
+            host_minutes=float(s.get("host_segments_minutes", 4) or 4),
         )
 
 
@@ -2135,14 +2135,17 @@ class Runner:
         if not segs and not results:
             self.log("  no host segments or results found.")
             return text
-        rows = [(x["start"], pb.render_row(self.cfg.form, x, tag=x.get("detail") or "Host segment")) for x in segs]
+        rows = [(x["start"], pb.render_row(self.cfg.form, {**x, "name": x.get("name") or "Host"},
+                                           tag=x.get("detail") or "Host segment")) for x in segs]
         taken = [t for t, _ in result_entries(text)] + [t for t, _ in rows]
         for r in results:
             t = free_time(r["start"], taken)
             taken.append(t)
             rows.append((t, pb.render_award(self.cfg.form, t, r["kind"], r["names"])))
         self.log(f"  added {len(segs)} host segment(s)" + (f" and {len(results)} result line(s)" if results else "")
-                 + ": " + ", ".join(f"{fmt_ts(t)} {line.split(' ', 1)[1][:40]}" for t, line in sorted(rows)))
+                 + ":")
+        for _t, line in sorted(rows):
+            self.log(f"    {line}")
         return pb.insert_entries(text, self.cfg.form, rows)
 
     def _helper_applies(self, model: str) -> bool:

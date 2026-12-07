@@ -17,7 +17,7 @@ Everything the app can do, page by page. New here? Start with the [README](../RE
 - **Run:** paste stream, playlist or channel links, or add caption files, then press **Start**. The two boxes next to Stop turn on [Extra calls and Host segments](#extra-calls-and-host-segments).
 - **Results:** read and copy each list. Click any time to open the stream at that moment, or **Save clip list (.csv)** for a spreadsheet with links.
 - **Queue:** streams that were still live or had no captions yet wait here and run on their own once YouTube has captions (checked about once an hour while the app is open). Add a channel or playlist to the **Backlog** to work through its old streams a few a day, so free limits last.
-- **Settings:** your key, models, YouTube safety limits, and everything below.
+- **Settings:** your key, models, YouTube safety limits, and everything below. The AI model and backup model can also be changed right in the left sidebar.
 
 ## Transcribe a recording
 
@@ -40,10 +40,10 @@ Good to know:
 
 Two boxes next to Stop on the Run page. Each one is a separate Flash-Lite search after the main one, so your main list is never changed by them. If one can't be done right now (say Flash-Lite is busy), the stream isn't saved without it: the main list is kept and the stream waits and is finished later, without asking your main model again. After waiting twice it's saved without that step, and the log says so. The same goes for Short summaries. Both need the normal Prompt form (not a hand-edited prompt). To save tokens, they skip the middle of every call that's already in the list (nothing new can be there), and if one Flash-Lite model is near its per-minute limit they use the other one.
 
-- **Extra calls:** some hosts drop callers who aren't what you're looking for (say, friendly callers on a debate show) quickly, so one they keep on for a long time is usually worth listing. This finds every conversation of at least 15 minutes that isn't in the list yet and puts it in, in time order, labelled "Non-debate":
+- **Extra calls:** some hosts drop callers who aren't what you're looking for (say, friendly callers on a debate show) quickly, so one they keep on for a long time is usually worth listing. This finds every conversation of at least 8 minutes that isn't in the list yet and puts it in, in time order, labelled "Non-debate":
   `06:12:00 – Fenrirson – Non-debate – Length: ~25 minutes – ...`
   The length and label are in Settings → AI requests. Costs 2 Flash-Lite requests per 2 hours of stream.
-- **Host segments:** what the hosts do on their own for at least 3 minutes: monologues, announcements, news reactions, updates and the end-of-show wrap-up (not tech problems, chat reading, ads, banter, or talk about the caller who just left). The AI names the type:
+- **Host segments:** what the hosts do on their own for at least 4 minutes: monologues, announcements, news reactions, updates and the end-of-show wrap-up (not tech problems, chat reading, ads, banter, or talk about the caller who just left). The AI names the type:
   `01:02:00 – Jon – Announcement – Length: ~4 minutes – ...`
   Results announced on the show get their own lines: `⭐ Best callers: ...`, `💀 Worst callers: ...` and `🏆 BINGO WINNER: ... 🏆 – 2nd place: ... – 3rd place: ...`. Costs 1 Flash-Lite request per 90 minutes. Names come from speech, so check viewer handles before posting.
 

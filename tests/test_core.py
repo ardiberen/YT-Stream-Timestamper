@@ -198,6 +198,19 @@ class MiscTests(unittest.TestCase):
             self.assertEqual(core.RunConfig.from_settings({**settings.DEFAULTS, "api_key": "k", "prompt": "p",
                                                            "output_dir": d}).problem_choice, "backup")
 
+    def test_old_add_on_defaults_move_once(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d, "s.json")
+            s = settings.load(p)
+            self.assertEqual((s["extra_calls_minutes"], s["host_segments_minutes"]), (8, 4))  # fresh install
+            p.write_text(json.dumps({"extra_calls_minutes": 15, "host_segments_minutes": 3}))
+            s = settings.load(p)
+            self.assertEqual((s["extra_calls_minutes"], s["host_segments_minutes"]), (8, 4))
+            s["extra_calls_minutes"], s["host_segments_minutes"] = 15, 3  # chosen again afterwards: kept
+            settings.save(s, p)
+            s = settings.load(p)
+            self.assertEqual((s["extra_calls_minutes"], s["host_segments_minutes"]), (15, 3))
+
     def test_old_three_tries_default_moves_to_two_once(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d, "s.json")
@@ -1629,7 +1642,7 @@ class ExtraCallsTests(FakeRunTests):
         self.assertEqual(text.count("Mike"), 1)  # already listed as a debate call
         self.assertNotIn("Shorty", text)  # under the extra calls' own minimum
         self.assertTrue(all(m == "gemini-3.5-flash-lite" for m, _ in sent))
-        self.assertIn("at least 15 minutes", sent[0][1])
+        self.assertIn("at least 8 minutes", sent[0][1])
         # the main search's instructions are exactly what they were
         self.assertNotIn("Non-debate", self.calls[0])
         self.assertNotIn("15", self.calls[0])
@@ -1721,6 +1734,7 @@ class HostSegmentsTests(ExtraCallsTests):
     HOST = {"segments": [
         {"start": "00:40:00", "end": "00:46:30", "host": "Jon", "type": "Announcement",
          "summary": "Debate event in March"},
+        {"start": "00:55:00", "end": "01:02:00", "host": "", "type": "Monologue", "summary": "Fine-tuning"},
         {"start": "00:13:00", "end": "00:20:00", "host": "Jon", "type": "Monologue", "summary": "during Mike's call"},
         {"start": "01:10:00", "end": "01:11:30", "host": "Jon", "type": "Update", "summary": "too short"},
         {"start": "01:40:00", "end": "01:52:00", "host": "Jon", "type": "Wrap-up", "summary": "Best and worst calls"},
@@ -1737,10 +1751,12 @@ class HostSegmentsTests(ExtraCallsTests):
         text = Path(sm["saved"][0]).read_text(encoding="utf-8")
         self.assertIn("00:40:00 – Jon – Announcement – Length: ~6 minutes – Debate event in March", text)
         self.assertIn("01:40:00 – Jon – Wrap-up – Length: ~12 minutes – Best and worst calls", text)
+        self.assertTrue(any(m.strip().startswith("01:50:00 – 🏆 BINGO WINNER") for _, m in self.logs))  # full lines
         self.assertIn("01:44:00 – ⭐ Best callers: Mike, Fenrirson", text)
         self.assertIn("01:47:00 – 💀 Worst caller: Dave", text)
         self.assertIn("01:50:00 – 🏆 BINGO WINNER: Sarah 🏆 – 2nd place: Tom – 3rd place: Alex", text)
         self.assertNotIn("Extra", text)
+        self.assertIn("00:55:00 – Host – Monologue – Length: ~7 minutes – Fine-tuning", text)  # name never said
         self.assertNotIn("during Mike's call", text)  # overlaps a listed call
         self.assertNotIn("too short", text)  # under 3 minutes
         starts = [t for t, _ in core.result_entries(text)]
