@@ -1661,6 +1661,47 @@ class ExtraCallsTests(FakeRunTests):
         self.assertTrue(any("need the guided Prompt form" in m for _, m in self.logs))
 
 
+class SavingTokensTests(ExtraCallsTests):
+    """The extra searches skip listed calls and use whichever Flash-Lite model has room this minute."""
+
+    def lines(self, hours=2):
+        return [f"[{core.fmt_ts(t)}] words said around here" for t in range(0, hours * 3600, 15)]
+
+    def test_listed_calls_are_left_out_with_a_minute_kept_at_each_edge(self):
+        lines = self.lines()
+        short, cut = core.cut_listed(lines, self.MAIN)
+        # Mike 00:12:30 for ~22 min (to 00:34:30) and Sue 01:20:00 for ~17 min (to 01:37:00), minus a minute each side
+        self.assertEqual(cut, (20 + 15) * 60)
+        kept = {ln[1:9] for ln in short if ln.startswith("[")}
+        self.assertIn("00:13:15", kept)  # Mike's first minute stays
+        self.assertNotIn("00:20:00", kept)
+        self.assertIn("00:33:45", kept)  # and his last minute
+        self.assertNotIn("01:30:00", kept)
+        self.assertIn("00:50:00", kept)  # between calls: kept
+        self.assertEqual(sum(1 for ln in short if ln.startswith("---")), 2)
+        self.assertLess(len(short), len(lines) * 0.75)
+
+    def test_entries_without_a_length_are_never_cut(self):
+        text = "Timestamps:\n\n00:12:30 – Mike – Argues A\n\n01:20:00 – Sue – Argues B\n"
+        short, cut = core.cut_listed(self.lines(), text)
+        self.assertEqual((cut, len(short)), (0, len(self.lines())))
+
+    def test_uses_the_other_flash_lite_model_when_one_is_near_its_limit(self):
+        r = self.make("aaaaaaaaaaa", backup_model="gemini-3.5-flash-lite",
+                      model_choices=("gemini-3.5-flash-lite", "gemini-3.1-flash-lite"))
+        r._model = "gemini-3.5-flash-lite"
+        r._lite_with_room(200_000)
+        self.assertEqual(r._model, "gemini-3.5-flash-lite")  # room: stays
+        core._SENT["gemini-3.5-flash-lite"] = [(__import__("time").time(), 200_000)]
+        r._lite_with_room(200_000)
+        self.assertEqual(r._model, "gemini-3.1-flash-lite")
+        self.assertTrue(any("near its per-minute limit" in m for _, m in self.logs))
+        core._SENT["gemini-3.1-flash-lite"] = [(__import__("time").time(), 200_000)]
+        r._model = "gemini-3.5-flash-lite"
+        r._lite_with_room(200_000)  # both near the limit: keeps the first and waits for it
+        self.assertEqual(r._model, "gemini-3.5-flash-lite")
+
+
 class HostSegmentsTests(ExtraCallsTests):
     """The hosts' own segments and results announced on the show, from a separate search."""
     SWITCHES = {"host_segments": True}

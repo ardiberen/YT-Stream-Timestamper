@@ -38,7 +38,7 @@ Good to know:
 
 ## Extra calls and host segments
 
-Two boxes next to Stop on the Run page. Each one is a separate Flash-Lite search after the main one, so your main list is never changed by them, and if one fails the main list is saved as usual. Both need the normal Prompt form (not a hand-edited prompt).
+Two boxes next to Stop on the Run page. Each one is a separate Flash-Lite search after the main one, so your main list is never changed by them, and if one fails the main list is saved as usual. Both need the normal Prompt form (not a hand-edited prompt). To save tokens, they skip the middle of every call that's already in the list (nothing new can be there), and if one Flash-Lite model is near its per-minute limit they use the other one.
 
 - **Extra calls:** some hosts drop callers who aren't what you're looking for (say, friendly callers on a debate show) quickly, so one they keep on for a long time is usually worth listing. This finds every conversation of at least 15 minutes that isn't in the list yet and puts it in, in time order, labelled "Non-debate":
   `06:12:00 – Fenrirson – Non-debate – Length: ~25 minutes – ...`
@@ -61,7 +61,7 @@ Google often answers "busy" on free keys, and every try counts against your limi
 
 1. Tries the model you picked twice, the second time a minute (plus a few random seconds) later.
 2. Then switches to your backup model, and if that's busy too, to the next free model (another Flash-Lite first, never a paid-only one). Up to 2 other models get one try each.
-3. If they're all busy, the stream goes on the Queue page's waiting list and runs again later.
+3. If they're all busy, the stream goes on the Queue page's waiting list and is tried again in about 15 minutes (Backlog streams just stay in the backlog).
 
 The log says which model it switched to and why. To change this, go to Settings → AI requests → **When a model is busy or out**: switch to the backup (default), **Ask me each time**, **Wait and try later**, or **Cancel**. Automatic Queue runs never ask: with "ask", they wait.
 
