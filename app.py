@@ -901,9 +901,10 @@ class App(ctk.CTk):
 
         i = add_card("AI requests", "Retries, backup model, and how captions are packed to save your free quota.",
                      folded=True)
-        r = srow(i, 0, "Retries when Gemini is busy", num_entry(i, self.v_retries),
-                 "Every attempt counts against a free key's daily requests, even a 'busy' answer, so keep this "
-                 "low (2-3).")
+        r = srow(i, 0, "Tries when Gemini is busy", num_entry(i, self.v_retries),
+                 "How many times the model you picked is asked when Gemini answers 'busy', at least a minute "
+                 "apart. Then up to 2 other models get one try each. Every try counts against a free key's daily "
+                 "requests, even a 'busy' answer, so keep this low (2).")
         r = srow(i, r, "When a model is busy or out", ctk.CTkOptionMenu(
             i, values=list(PROBLEM_CHOICES.values()), variable=self.v_problem, width=260, height=34),
                  "What to do when Gemini stays busy, or a model has used up today's free requests. 'Wait' puts the "
@@ -1272,7 +1273,7 @@ class App(ctk.CTk):
             s["delay_min"] = num(self.v_dmin, "Wait between videos (first box)")
             s["delay_max"] = num(self.v_dmax, "Wait between videos (second box)")
             s["max_videos"] = num(self.v_max, "Newest videos", int)
-            s["max_retries"] = max(1, num(self.v_retries, "Retries", int))
+            s["max_retries"] = max(1, num(self.v_retries, "Tries when Gemini is busy", int))
             s["merge_seconds"] = min(60, num(self.v_merge, "Merge captions into", int))
             s["backlog_per_day"] = num(self.v_backlog_day, "Backlog streams per day", int)
             s["backlog_model"] = self.v_backlog_model.get().strip() or "gemini-3.5-flash-lite"

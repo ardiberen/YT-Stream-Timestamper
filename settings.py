@@ -86,7 +86,8 @@ DEFAULTS = {
     "last_blocked": 0,  # epoch seconds when YouTube last limited this connection (cool-down warning)
     "skip_existing": True,
     "save_transcript": False,
-    "max_retries": 3,
+    "max_retries": 2,  # tries for the selected model when Gemini is busy (1 retry, at least a minute later)
+    "retries_default_v2": False,  # True once an old install's untouched 3 was moved to the new default
     "merge_seconds": 15,  # caption lines are merged into blocks this long before they're sent (0 = off)
     "gemini_usage": {},  # requests sent today per model (see usage.py)
     "auto_runs": True,  # Queue page: run waiting/backlog streams on their own while the app is open
@@ -219,6 +220,11 @@ def load(path: Path | None = None) -> dict:
         if data.get("model_problem_choice") == "ask":
             data["model_problem_choice"] = DEFAULTS["model_problem_choice"]
         data["problem_default_v2"] = True
+    # Older versions tried a busy model 3 times; now it's 2 (then other models get one try each).
+    if not data.get("retries_default_v2"):
+        if data.get("max_retries") == 3:
+            data["max_retries"] = DEFAULTS["max_retries"]
+        data["retries_default_v2"] = True
     if not data.get("output_dir"):
         data["output_dir"] = default_output_dir()
     # the API key lives in memory as plain text; on disk it is encrypted when possible

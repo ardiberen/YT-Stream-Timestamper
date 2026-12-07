@@ -115,7 +115,7 @@ class RunConfig:
     max_per_run: int = 20
     skip_existing: bool = True
     save_transcript: bool = False
-    max_retries: int = 3
+    max_retries: int = 2  # tries for the selected model when busy; every other model gets 1
     backup_model: str = ""  # used when the main model is overloaded or out of daily requests ("" = none)
     merge_seconds: int = 15  # caption lines are merged into blocks this long before sending (0 = off)
     form: Optional[dict] = None  # the guided Prompt form (None for a hand-edited prompt)
@@ -146,7 +146,7 @@ class RunConfig:
             max_per_run=int(s.get("max_per_run", 20)),
             skip_existing=bool(s.get("skip_existing", True)),
             save_transcript=bool(s.get("save_transcript", False)),
-            max_retries=int(s.get("max_retries", 3)),
+            max_retries=int(s.get("max_retries", 2)),
             backup_model=str(s.get("backup_model", "")).strip(),
             merge_seconds=int(s.get("merge_seconds", 15)),
             whisper_model=str(s.get("whisper_model") or "base"),
@@ -707,6 +707,8 @@ def audio_format_note(fmt: dict, path: Optional[Path] = None) -> str:
 
 
 AUDIO_COMPLETE_SHARE = 0.9  # a downloaded recording shorter than this share of the stream is treated as partial
+RETRY_WAIT_SECONDS = 60  # a retry waits at least this long, plus a random 0-20 seconds
+OTHER_MODELS_TRIED = 2  # with "switch to the backup": other models tried (one request each) before waiting
 COOLOFF_SECONDS = 15 * 60  # a model that stays busy isn't asked again for this long
 GEMINI_TIMEOUT_MS = 10 * 60 * 1000  # a request that hangs longer than this fails (and can be retried)
 
@@ -1189,6 +1191,8 @@ class Runner:
         self.transcribed: list[str] = []  # transcripts made in a transcribe-only run
         self._deno = find_deno()
         self._model = cfg.model  # can change during the run when a model is busy or out of today's requests
+        self._switches = 0  # models switched to because of "busy", for the current stream
+        self._busy_now: set = set()  # models that stayed busy for the current stream
         self._out: set = set()  # models that ran out of today's requests during this run
         self._ask_problem = ask_problem  # (kind, model, alternatives) -> (choice, model); None = nobody to ask
         self._titles: dict = {}  # video id -> title (for the waiting list)
@@ -1645,7 +1649,8 @@ class Runner:
         (the most free requests a day), then the other free models. Never a paid-only one."""
         others = [m for m in self.cfg.model_choices if m not in PAID_ONLY_MODELS]
         names = [self.cfg.backup_model, *[m for m in others if is_lite_model(m)], *others]
-        return [m for m in dict.fromkeys(names) if m and m != self._model and self._available(m)]
+        return [m for m in dict.fromkeys(names)
+                if m and m != self._model and m not in self._busy_now and self._available(m)]
 
     def _skip_cooled(self) -> bool:
         """A model that was busy a few minutes ago is only skipped when there's another one to move to.
@@ -1660,7 +1665,9 @@ class Runner:
         """The current model is 'busy' or 'out' (of today's requests). Switch model, or raise GeminiWait /
         GeminiCancel, following the person's choice (asked, remembered, or 'wait' when nobody's there)."""
         model = self._model
-        if kind == "busy" and self.cfg.cooloff is not None:
+        if kind == "busy":
+            self._busy_now.add(model)
+        if kind == "busy" and self.cfg.cooloff is not None and self.cfg.cooloff.get(model, 0) <= time.time():
             self.cfg.cooloff[model] = time.time() + COOLOFF_SECONDS
         if kind == "out":
             self._out.add(model)
@@ -1677,7 +1684,11 @@ class Runner:
         if choice == "backup":
             fallbacks = self._fallbacks()
             pick = fallbacks[0] if fallbacks else ""
-            if not pick:
+            if kind == "busy" and pick and self._switches >= OTHER_MODELS_TRIED:
+                self.log(f"{model} {what}, and {self._switches} other models were tried for this stream already.",
+                         "warn")
+                pick, choice = "", "wait"
+            elif not pick:
                 self.log(f"{model} {what}, and no other free model can be used right now either.", "warn")
                 choice = "wait"
             elif pick != self.cfg.backup_model and self.cfg.backup_model and self.cfg.backup_model != model:
@@ -1686,6 +1697,8 @@ class Runner:
             self.log(f"{model} {what}. Using {pick} instead: asking it now (a long stream can take a few "
                      "minutes).", "warn")
             self._model = pick
+            if kind == "busy":
+                self._switches += 1
             return
         if choice == "cancel":
             self.log(f"{model} {what}. Run cancelled.", "warn")
@@ -1717,7 +1730,7 @@ class Runner:
             except Exception as e:  # noqa: BLE001
                 msg = str(e)
                 if attempt == 1 and RETRYABLE_RE.search(msg) and not is_daily_quota(msg):
-                    self._sleep(20)
+                    self._sleep(RETRY_WAIT_SECONDS + random.uniform(0, 20))
                     continue
                 self.log(f"  couldn't shorten them ({gemini_error_brief(msg)}); keeping the original summaries.",
                          "warn")
@@ -1786,19 +1799,20 @@ class Runner:
                     continue
                 if RETRYABLE_RE.search(msg):
                     brief = gemini_error_brief(msg)
-                    if attempt >= self.cfg.max_retries and OVERLOADED_RE.search(msg):
-                        self.log(f"{self._model} still failing after {attempt} tries. Google said: {brief}", "warn")
-                        self._model_problem("busy")  # it stayed busy for every try
+                    busy = bool(OVERLOADED_RE.search(msg))
+                    # the model chosen for this run gets its retries; a model switched to gets one try when busy
+                    tries = self.cfg.max_retries if (self._model == self.cfg.model or not busy) else 1
+                    if attempt >= tries and busy:
+                        self.log(f"{self._model} busy" + (f" for all {attempt} tries" if attempt > 1 else "") +
+                                 f". Google said: {brief}", "warn")
+                        self._model_problem("busy")
                         daily_checked, attempt = False, 0
                         continue
-                    if attempt < self.cfg.max_retries:
-                        wait = retry_delay_seconds(msg)
-                        if wait is None:
-                            wait = min(300.0, 30.0 * 2 ** (attempt - 1)) * random.uniform(0.8, 1.2)
-                        wait = min(max(wait, 5.0), 600.0)
+                    if attempt < tries:
+                        wait = max(RETRY_WAIT_SECONDS + random.uniform(0, 20), retry_delay_seconds(msg) or 0)
+                        wait = min(wait, 600.0)
                         self.log(f"Gemini {gemini_problem_kind(msg)} on {self._model} (attempt {attempt}/"
-                                 f"{self.cfg.max_retries}; Google said: {brief}). Retrying in {wait:.0f}s ...",
-                                 "warn")
+                                 f"{tries}; Google said: {brief}). Retrying in {wait:.0f}s ...", "warn")
                         self._sleep(wait)
                         continue
                 self.log(f"Gemini error{label}: {msg[:300]}", "error")
@@ -1928,6 +1942,7 @@ class Runner:
             self.progress(0, total)
             for i, (kind, key, target) in enumerate(items, 1):
                 self._remaining = items[i - 1:]
+                self._switches, self._busy_now = 0, set()
                 self._check_stop()
                 self.status(f"Item {i} of {total}")
                 self.log(f"--- {i}/{total}: {Path(key).name if kind == 'file' else key} ---")

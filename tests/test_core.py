@@ -198,6 +198,19 @@ class MiscTests(unittest.TestCase):
             self.assertEqual(core.RunConfig.from_settings({**settings.DEFAULTS, "api_key": "k", "prompt": "p",
                                                            "output_dir": d}).problem_choice, "backup")
 
+    def test_old_three_tries_default_moves_to_two_once(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d, "s.json")
+            self.assertEqual(settings.load(p)["max_retries"], 2)  # fresh install
+            p.write_text(json.dumps({"max_retries": 3}))  # old install with the old default
+            s = settings.load(p)
+            self.assertEqual(s["max_retries"], 2)
+            s["max_retries"] = 3  # chosen again afterwards: kept
+            settings.save(s, p)
+            self.assertEqual(settings.load(p)["max_retries"], 3)
+            p.write_text(json.dumps({"max_retries": 4}))  # old install, own choice: kept
+            self.assertEqual(settings.load(p)["max_retries"], 4)
+
     def test_settings_roundtrip(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d, "s.json")
@@ -396,7 +409,7 @@ class FakeRunTests(unittest.TestCase):
 
         def flaky(key, model, system, transcript):
             n["i"] += 1
-            if n["i"] < 3:
+            if n["i"] < 2:
                 raise RuntimeError("503 UNAVAILABLE")
             return "ok text"
 
@@ -405,7 +418,7 @@ class FakeRunTests(unittest.TestCase):
         r._sleep = lambda s: None
         sm = r.run()
         self.assertEqual(sm["done"], 1)
-        self.assertEqual(n["i"], 3)
+        self.assertEqual(n["i"], 2)  # busy once, then the retry a minute later worked
 
     def test_stop(self):
         r = self.make("aaaaaaaaaaa\nbbbbbbbbbbb")
@@ -1029,12 +1042,12 @@ class GeminiDailyLimitTests(FakeRunTests):
 
         def gen(*a):
             calls.append(1)
-            if len(calls) < 3:
+            if len(calls) < 2:
                 raise RuntimeError(self.MINUTE)
             return "ok text"
         core.generate = gen
         sm = self.make("aaaaaaaaaaa").run()
-        self.assertEqual((len(calls), sm["done"]), (3, 1))
+        self.assertEqual((len(calls), sm["done"]), (2, 1))
 
     def test_daily_limit_switches_to_backup_for_rest_of_run(self):
         models = []
@@ -1195,8 +1208,8 @@ class GeminiRetryTests(FakeRunTests):
         r._sleep = waits.append
         sm = r.run()
         self.assertEqual(sm["done"], 2)
-        # 3 tries on the busy model, then the backup; the busy model isn't asked again for the next stream
-        self.assertEqual(models, ["m", "m", "m", "lite", "lite"])
+        # 2 tries on the busy model, then the backup; the busy model isn't asked again for the next stream
+        self.assertEqual(models, ["m", "m", "lite", "lite"])
         self.assertGreater(cool["m"], __import__("time").time() + 14 * 60)
 
     def test_no_backup_gives_up_after_max_retries(self):
@@ -1219,23 +1232,25 @@ class GeminiRetryTests(FakeRunTests):
             n["i"] += 1
             if n["i"] == 1:
                 raise RuntimeError("429 RESOURCE_EXHAUSTED quotaId: 'GenerateRequestsPerMinutePerProjectPerModel'"
-                                   " {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '37s'}")
+                                   " {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '95s'}")
             return "ok text"
         core.generate = gen
         r = self.make("aaaaaaaaaaa")
         r._sleep = waits.append
         r.run()
-        self.assertIn(37.0, waits)
+        self.assertIn(95.0, waits)  # Google's wait when it's longer than the app's minute
 
-    def test_backoff_grows(self):
+    def test_retries_wait_a_minute_plus_a_little(self):
         waits = []
         core.generate = lambda *a: (_ for _ in ()).throw(RuntimeError("503 UNAVAILABLE"))
-        r = self.make("aaaaaaaaaaa", max_retries=3)
-        r._sleep = waits.append
-        r.run()
-        gemini_waits = [w for w in waits if w >= 20]
-        self.assertEqual(len(gemini_waits), 2)
-        self.assertGreater(gemini_waits[1], gemini_waits[0])
+        for _ in range(5):
+            r = self.make("aaaaaaaaaaa", max_retries=3, skip_existing=False)
+            r._sleep = lambda w: w >= 30 and waits.append(w)  # Gemini retries only
+            r.run()
+        self.assertEqual(len(waits), 10)  # 2 retries per run
+        for w in waits:
+            self.assertTrue(60 <= w <= 80, w)  # never less than a minute
+        self.assertGreater(len({round(w, 3) for w in waits}), 1)  # not always the same
 
     def test_retry_delay_parse(self):
         self.assertEqual(core.retry_delay_seconds("'retryDelay': '12.5s'"), 12.5)
@@ -1532,6 +1547,32 @@ class ModelProblemTests(FakeRunTests):
         self.assertNotIn("gemini-4-argon", calls)
 
 
+    def test_two_other_models_one_try_each_then_queue(self):
+        calls = []
+
+        def gen(key, model, system, transcript):
+            calls.append(model)
+            raise RuntimeError(self.BUSY)
+        core.generate = gen
+        sm = self.make("aaaaaaaaaaa", problem_choice="backup", backup_model="b-lite",
+                       model_choices=("m", "b-lite", "c-lite", "d", "e")).run()
+        self.assertEqual(calls, ["m", "m", "b-lite", "c-lite"])  # selected model twice, then 2 others once each
+        self.assertEqual((sm["waiting"], sm["gemini_wait"]), (1, "busy"))
+
+    def test_second_other_model_answers(self):
+        calls = []
+
+        def gen(key, model, system, transcript):
+            calls.append(model)
+            if model != "d":
+                raise RuntimeError(self.BUSY)
+            return "ok text"
+        core.generate = gen
+        sm = self.make("aaaaaaaaaaa", problem_choice="backup", backup_model="b",
+                       model_choices=("m", "b", "d")).run()
+        self.assertEqual((sm["done"], calls), (1, ["m", "m", "b", "d"]))
+
+
 class PlanSplitTests(unittest.TestCase):
     def test_waiting_first_and_each_list_needs_its_model(self):
         s = {"backlog_per_day": 3}
@@ -1826,14 +1867,14 @@ class TopicSummaryRunTests(FakeRunTests):
 class BusySwitchTests(LiteHelperRunTests):
     def test_switch_from_lite_skips_the_check_request_and_shows_progress(self):
         statuses = []
-        r, sent = self.make_lite([RuntimeError("503 UNAVAILABLE. The model is overloaded.")] * 3
+        r, sent = self.make_lite([RuntimeError("503 UNAVAILABLE. The model is overloaded.")] * 2
                                  + [json.dumps(LiteHelperTests.LITE)], problem_choice="backup",
                                  backup_model="gemini-3.8-flash")
         r._sleep = lambda s: None
         r.status = statuses.append
         sm = r.run()
         self.assertEqual(sm["done"], 1, self.logs)
-        self.assertEqual([m for m, _, _ in sent], ["gemini-3.5-flash-lite"] * 3 + ["gemini-3.8-flash"])  # no 2nd pass
+        self.assertEqual([m for m, _, _ in sent], ["gemini-3.5-flash-lite"] * 2 + ["gemini-3.8-flash"])  # no 2nd pass
         self.assertTrue(any("asking it now" in m for _, m in self.logs))
 
     def test_switch_to_lite_uses_the_helper(self):
