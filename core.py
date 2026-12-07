@@ -71,6 +71,16 @@ class GeminiWait(Exception):
 
 
 _UNREADABLE = object()  # internal: a Flash-Lite helper answer that wasn't readable data
+ADDON_ROUNDS = 3  # a stream waits this many times for an add-on step (extra calls, host segments, short summaries)
+
+
+class _AddonPause(Exception):
+    """An add-on step the person turned on couldn't be done right now (models busy, out of requests, or a failed
+    answer). The stream waits instead of being saved without it; the main list is kept for next time."""
+
+    def __init__(self, kind: str, model: str, what: str):
+        super().__init__(f"{what}: {kind}")
+        self.kind, self.model, self.what = kind, model, what
 
 
 class _UseLiteHelper(Exception):
@@ -126,6 +136,7 @@ class RunConfig:
     extra_tag: str = "Non-debate"
     host_segments: bool = False  # Run page: also list host monologues, announcements, wrap-up and results
     host_minutes: float = 3
+    partial_dir: str = ""  # where a finished main list waits while its add-on steps can't be done ("" = output dir)
     problem_choice: str = "backup"  # model busy/out: ask | backup | wait | cancel
     out_today: tuple = ()  # models already out of today's requests (no request is sent to them)
     cooloff: Optional[dict] = None  # {model: until epoch}: busy models left alone for a while (shared, kept)
@@ -1355,6 +1366,7 @@ class Runner:
         self._model = cfg.model  # can change during the run when a model is busy or out of today's requests
         self._switches = 0  # models switched to because of "busy", for the current stream
         self._busy_now: set = set()  # models that stayed busy for the current stream
+        self._lite_only = False  # inside an add-on step: only Flash-Lite models, and a recent "busy" doesn't stop it
         self._out: set = set()  # models that ran out of today's requests during this run
         self._ask_problem = ask_problem  # (kind, model, alternatives) -> (choice, model); None = nobody to ask
         self._titles: dict = {}  # video id -> title (for the waiting list)
@@ -1514,12 +1526,51 @@ class Runner:
         return items
 
     # ---- shared tail: transcript -> Gemini -> file
+    # ---- a finished main list waiting for its add-on steps
+    def _partial_path(self, out_path: Path) -> Path:
+        folder = Path(self.cfg.partial_dir) if self.cfg.partial_dir else Path(self.cfg.output_dir) / ".partial"
+        return folder / f"{out_path.stem}.json"
+
+    def _prompt_key(self) -> str:
+        import hashlib
+
+        return hashlib.sha256((self.cfg.prompt + json.dumps(self.cfg.form, sort_keys=True, ensure_ascii=False))
+                              .encode("utf-8")).hexdigest()[:16]
+
+    def _partial_load(self, out_path: Path) -> Optional[dict]:
+        try:
+            data = json.loads(self._partial_path(out_path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(data, dict) or data.get("prompt") != self._prompt_key() or not data.get("text"):
+            return None  # the prompt changed since: start over
+        return data
+
+    def _partial_save(self, out_path: Path, data: dict) -> None:
+        path = self._partial_path(out_path)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        except OSError as e:
+            self.log(f"  couldn't keep the main list for later ({e}); it will be made again.", "warn")
+
+    def _partial_drop(self, out_path: Path) -> None:
+        try:
+            self._partial_path(out_path).unlink()
+        except OSError:
+            pass
+
     def _finish(self, lines: list[str], title: str, out_path: Path, duration: Optional[float] = None) -> str:
         transcript = "\n".join(lines)
         if self.cfg.save_transcript:
             out_path.with_suffix(".transcript.txt").write_text(transcript, encoding="utf-8")
-        self.status(f"Asking Gemini: {title[:60]}")
         sent = compact_lines(lines, self.cfg.merge_seconds)
+        partial = self._partial_load(out_path)
+        if partial:
+            self.log("Using the main list made earlier (it was waiting for the steps below), so the main model "
+                     "isn't asked again.")
+            return self._add_ons(partial["text"], sent, title, out_path, duration, partial)
+        self.status(f"Asking Gemini: {title[:60]}")
         self.log(f"Sending {len(sent)} transcript lines ({len(lines)} captions) to {self._model} ...")
         if self._helper_applies(self._model):
             text = self._ask_with_helper("\n".join(sent), duration)
@@ -1537,17 +1588,46 @@ class Runner:
         if not text.strip():
             self.log(f"{title[:60]}: Gemini returned an empty answer (possibly blocked). Nothing saved.", "error")
             return "failed"
+        return self._add_ons(text, sent, title, out_path, duration, {"text": text, "done": [], "rounds": 0,
+                                                                      "prompt": self._prompt_key()})
+
+    def _add_ons(self, text: str, sent: list[str], title: str, out_path: Path, duration: Optional[float],
+                 state: dict) -> str:
+        """The steps after the main list that the person turned on. One that can't be done right now makes the
+        stream wait (the list so far is kept, so the main model isn't asked again) instead of being saved without
+        it. After ADDON_ROUNDS waits it's saved without that step, with a warning."""
         if (self.cfg.extra_calls or self.cfg.host_segments) and self.cfg.form is None:
             self.log("Extra calls and host segments need the guided Prompt form (not a hand-edited prompt), so they "
                      "were skipped.", "warn")
-        else:
-            if self.cfg.extra_calls:
-                text = self._extra_calls(text, "\n".join(sent), duration)
-            if self.cfg.host_segments:
-                text = self._host_segments(text, "\n".join(sent), duration)
-        if self.cfg.form is not None and self.cfg.topic_summaries:
-            text = self._topic_summaries(text)
+        guided = self.cfg.form is not None
+        steps = [("extra calls", guided and self.cfg.extra_calls,
+                  lambda t: self._extra_calls(t, "\n".join(sent), duration)),
+                 ("host segments", guided and self.cfg.host_segments,
+                  lambda t: self._host_segments(t, "\n".join(sent), duration)),
+                 ("short summaries", guided and self.cfg.topic_summaries, self._topic_summaries)]
+        done = list(state.get("done") or [])
+        for what, on, step in steps:
+            if not on or what in done:
+                continue
+            try:
+                text = step(text)
+            except _AddonPause as e:
+                rounds = int(state.get("rounds") or 0) + 1
+                if rounds >= ADDON_ROUNDS:
+                    self.log(f"  {what}: still couldn't be done after waiting {rounds - 1} times, so this stream is "
+                             f"saved without them.", "warn")
+                    done.append(what)
+                    continue
+                reason = {"out": "the Flash-Lite models are out of today's requests",
+                          "failed": "the request didn't work out"}.get(e.kind, "the Flash-Lite models are busy")
+                self.log(f"  {what}: couldn't be done right now ({reason}). The list so far is kept, and this stream "
+                         f"waits and is finished later (wait {rounds} of {ADDON_ROUNDS - 1}).", "warn")
+                self._partial_save(out_path, {"text": text, "done": done, "rounds": rounds,
+                                              "prompt": self._prompt_key()})
+                raise GeminiWait("out" if e.kind == "out" else "busy", e.model)
+            done.append(what)
         out_path.write_text(text, encoding="utf-8")
+        self._partial_drop(out_path)
         self.saved.append(str(out_path))
         self.log(f"Saved: {out_path.name}", "ok")
         for w in check_result(text, duration):
@@ -1817,6 +1897,8 @@ class Runner:
     def _fallbacks(self) -> list[str]:
         """Models the 'switch to the backup' choice may move to, best first: the backup, then the other Lite models
         (the most free requests a day), then the other free models. Never a paid-only one."""
+        if self._lite_only:
+            return [m for m in self._lite_models() if m != self._model]
         others = [m for m in self.cfg.model_choices if m not in PAID_ONLY_MODELS]
         names = [self.cfg.backup_model, *[m for m in others if is_lite_model(m)], *others]
         return [m for m in dict.fromkeys(names)
@@ -1892,44 +1974,37 @@ class Runner:
 
     def _topic_summaries(self, text: str) -> str:
         """Shorten each one-line summary to just the topics with one small Flash-Lite request (only the summaries
-        are sent; the times and everything else stay exactly as they are). Any problem: keep the original."""
+        are sent; the times and everything else stay exactly as they are)."""
         found = summary_fields(text, self.cfg.form)
         if not found:
             return text
-        lite = [m for m in dict.fromkeys([self._model, self.cfg.backup_model, *self.cfg.model_choices])
-                if m and is_lite_model(m) and self._available(m)]
-        if not lite:
-            self.log("No Flash-Lite model is available right now, so the one-line summaries are kept as they are.")
-            return text
-        model = lite[0]
         items = [{"about": about, "summary": old} for _i, about, old in found]
-        self.log(f"Shortening the one-line summaries to just the topics (1 small request to {model}) ...")
-        for attempt in (1, 2):
-            self._check_stop()
-            try:
-                self._on_gemini("sent", model)
-                new = self._interruptible(rewrite_summaries, self.cfg.api_key, model, items,
-                                          waiting=f"Waiting for {model}'s answer")
-            except StopRequested:
-                raise
-            except Exception as e:  # noqa: BLE001
-                msg = str(e)
-                if attempt == 1 and RETRYABLE_RE.search(msg) and not is_daily_quota(msg):
-                    self._sleep(RETRY_WAIT_SECONDS + random.uniform(0, 20))
-                    continue
-                self.log(f"  couldn't shorten them ({gemini_error_brief(msg)}); keeping the original summaries.",
-                         "warn")
-                return text
+        size = len(json.dumps(items, ensure_ascii=False)) + len(SUMMARY_REWRITE_PROMPT)
+
+        def ask(model):
+            self.log(f"Shortening the one-line summaries to just the topics (1 small request to {model}) ...")
+            new = self._request(lambda m: rewrite_summaries(self.cfg.api_key, m, items), " (short summaries)",
+                                size=size)
+            if new is None:
+                return None
             new = [clean_summary(x) for x in new]
             if len(new) != len(found) or not all(new):
-                self.log("  the answer didn't match the list; keeping the original summaries.", "warn")
-                return text
-            return replace_summaries(text, self.cfg.form, found, new)
-        return text
+                self.log("  the answer didn't match the list.", "warn")
+                return None
+            return new
+
+        new = self._lite_search("short summaries", ask)
+        return replace_summaries(text, self.cfg.form, found, new)
 
     def _lite_models(self) -> list[str]:
-        return [m for m in dict.fromkeys([self._model, self.cfg.backup_model, *self.cfg.model_choices])
-                if m and is_lite_model(m) and self._available(m) and m not in self._busy_now]
+        """Flash-Lite models an add-on step can use: not out of today's requests and not busy for this stream.
+        One that was busy a few minutes ago still counts (asked after the others); the step is wanted."""
+        now = time.time()
+        names = [m for m in dict.fromkeys([self._model, self.cfg.model, self.cfg.backup_model,
+                                           *self.cfg.model_choices])
+                 if m and is_lite_model(m) and m not in self.cfg.out_today and m not in self._out
+                 and m not in self._busy_now]
+        return sorted(names, key=lambda m: (self.cfg.cooloff or {}).get(m, 0) > now)
 
     def _lite_model(self) -> str:
         lite = self._lite_models()
@@ -1952,22 +2027,29 @@ class Runner:
             self.log(f"  {self._model} is near its per-minute limit, so {roomy[0]} does this part instead.")
             self._model = roomy[0]
 
-    def _lite_search(self, what: str, each_part) -> Optional[list]:
-        """Run each_part(lines, i, n) over the transcript's parts with a Flash-Lite model, keeping the run's own
-        model and switch counts as they were. -> the answers per part, or None (logged; the result stays)."""
+    def _lite_search(self, what: str, each_part):
+        """Run an add-on step, each_part(model), with the Flash-Lite models only, keeping the run's own model and
+        switch counts as they were. Its requests follow the usual busy rules (a minute's wait and a retry, then the
+        other Flash-Lite model). each_part returns None when a request failed. Raises _AddonPause when the step
+        can't be done now, so the stream waits instead of being saved without it."""
+        keep = (self._model, self._switches, set(self._busy_now), self._lite_only)
+        self._busy_now = set()  # a fresh start: this step comes minutes after the main search
         model = self._lite_model()
         if not model:
-            self.log(f"No Flash-Lite model is available right now, so no {what} were looked for.", "warn")
-            return None
-        keep = (self._model, self._switches, set(self._busy_now))
-        self._model = model
+            self._busy_now = keep[2]
+            raise _AddonPause("out", "Flash-Lite", what)
+        self._model, self._switches, self._lite_only = model, 0, True
         try:
-            return each_part(model)
-        except (GeminiWait, GeminiDailyLimit):
-            self.log(f"  no model could look for {what} right now; the result is kept as it is.", "warn")
-            return None
+            got = each_part(model)
+            if got is None:
+                raise _AddonPause("failed", self._model, what)
+            return got
+        except GeminiWait as e:
+            raise _AddonPause(e.kind, e.model, what)
+        except GeminiDailyLimit:
+            raise _AddonPause("out", self._model, what)
         finally:
-            self._model, self._switches, self._busy_now = keep
+            self._model, self._switches, self._busy_now, self._lite_only = keep
 
     def _extra_calls(self, text: str, transcript: str, duration: Optional[float]) -> str:
         """A second, separate search (Flash-Lite) for long conversations that aren't in the result yet, e.g. a
@@ -1991,14 +2073,11 @@ class Runner:
                 self._lite_with_room(len(system) + sum(len(x) + 1 for x in part))
                 got = self._helper_part(system, part, i, len(parts))
                 if got is None or got is _UNREADABLE:
-                    self.log("  the extra-calls search didn't work out; the result is kept as it is.", "warn")
                     return None
                 found.append(got)
             return found
 
         found = self._lite_search("extra calls", each_part)
-        if found is None:
-            return text
         segs = found[0] if len(found) == 1 else merge_part_segments(found)
         repair_hour_typos(segs, lines, duration)
         segs = [x for x in tidy_segments(segs, mins, duration) if x.get("end") is not None]
@@ -2041,14 +2120,11 @@ class Runner:
                                        size=len(system) + len(contents))
                 got = parse_host_answer(answer) if answer is not None else None
                 if got is None:
-                    self.log("  the host-segments search didn't work out; the result is kept as it is.", "warn")
                     return None
                 found.append(got)
             return found
 
         found = self._lite_search("host segments", each_part)
-        if found is None:
-            return text
         seg_lists = [x[0] for x in found]
         segs = seg_lists[0] if len(seg_lists) == 1 else merge_part_segments(seg_lists)
         repair_hour_typos(segs, lines, duration)
@@ -2112,7 +2188,7 @@ class Runner:
             if not self._available(self._model):
                 until = (self.cfg.cooloff or {}).get(self._model, 0)
                 if until > time.time() and self._model not in self.cfg.out_today and self._model not in self._out:
-                    if self._model == self.cfg.model or not self._skip_cooled():
+                    if self._model == self.cfg.model or self._lite_only or not self._skip_cooled():
                         # the model picked in Settings always gets its tries; a cool-off only steers which model
                         # the app switches to
                         self.cfg.cooloff.pop(self._model, None)
@@ -2174,7 +2250,8 @@ class Runner:
                     brief = gemini_error_brief(msg)
                     busy = bool(OVERLOADED_RE.search(msg))
                     # the model chosen for this run gets its retries; a model switched to gets one try when busy
-                    tries = self.cfg.max_retries if (self._model == self.cfg.model or not busy) else 1
+                    tries = self.cfg.max_retries if (self._model == self.cfg.model or self._lite_only or not busy) \
+                        else 1
                     if attempt >= tries and busy:
                         self.log(f"{self._model} busy" + (f" for all {attempt} tries" if attempt > 1 else "") +
                                  f". Google said: {brief}", "warn")

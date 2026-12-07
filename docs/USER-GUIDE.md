@@ -38,7 +38,7 @@ Good to know:
 
 ## Extra calls and host segments
 
-Two boxes next to Stop on the Run page. Each one is a separate Flash-Lite search after the main one, so your main list is never changed by them, and if one fails the main list is saved as usual. Both need the normal Prompt form (not a hand-edited prompt). To save tokens, they skip the middle of every call that's already in the list (nothing new can be there), and if one Flash-Lite model is near its per-minute limit they use the other one.
+Two boxes next to Stop on the Run page. Each one is a separate Flash-Lite search after the main one, so your main list is never changed by them. If one can't be done right now (say Flash-Lite is busy), the stream isn't saved without it: the main list is kept and the stream waits and is finished later, without asking your main model again. After waiting twice it's saved without that step, and the log says so. The same goes for Short summaries. Both need the normal Prompt form (not a hand-edited prompt). To save tokens, they skip the middle of every call that's already in the list (nothing new can be there), and if one Flash-Lite model is near its per-minute limit they use the other one.
 
 - **Extra calls:** some hosts drop callers who aren't what you're looking for (say, friendly callers on a debate show) quickly, so one they keep on for a long time is usually worth listing. This finds every conversation of at least 15 minutes that isn't in the list yet and puts it in, in time order, labelled "Non-debate":
   `06:12:00 – Fenrirson – Non-debate – Length: ~25 minutes – ...`

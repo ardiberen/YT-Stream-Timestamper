@@ -1755,6 +1755,7 @@ class App(ctk.CTk):
         self.s["model_cooloff"] = cfg.cooloff = {m: t for m, t in cool.items() if float(t) > time.time()}
         cfg.out_today = tuple(usage._today(self.s)["out"])
         cfg.model_choices = tuple(dict.fromkeys([*ui.MODELS, self.s.get("model", "")]))
+        cfg.partial_dir = str(store.app_dir() / "partial")  # main lists waiting for their add-on steps
         cfg.transcribe_only = transcribe_only
         self._transcribe_only_run = transcribe_only
         self._run_whisper = bool(whisper)

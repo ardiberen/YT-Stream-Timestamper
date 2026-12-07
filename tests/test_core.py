@@ -1634,10 +1634,23 @@ class ExtraCallsTests(FakeRunTests):
         self.assertNotIn("Non-debate", self.calls[0])
         self.assertNotIn("15", self.calls[0])
 
-    def test_any_problem_keeps_the_result_as_it_is(self):
+    def test_a_problem_makes_the_stream_wait_with_its_main_list_kept(self):
         sm, _ = self.run_with([RuntimeError("400 INVALID_ARGUMENT something odd")])
-        self.assertEqual(sm["done"], 1)
-        self.assertEqual(Path(sm["saved"][0]).read_text(encoding="utf-8"), self.MAIN)
+        self.assertEqual((sm["saved"], sm["paused"], sm["gemini_wait"]), ([], 1, "busy"))
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(len(list(Path(self.tmp.name, ".partial").glob("*.json"))), 1)
+        sm, _ = self.run_with([json.dumps(self.EXTRAS)] * 2 + [json.dumps(getattr(self, "HOST", {}))])
+        self.assertEqual(sm["done"], 1, self.logs)
+        self.assertEqual(len(self.calls), 1)  # the main model wasn't asked again
+        self.assertTrue(any("Using the main list made earlier" in m for _, m in self.logs))
+
+    def test_a_flash_lite_model_busy_a_few_minutes_ago_is_still_used(self):
+        import time as _t
+        sm, sent = self.run_with([json.dumps(self.EXTRAS)] * 2 + [json.dumps(getattr(self, "HOST", {}))],
+                                 cooloff={"gemini-3.5-flash-lite": _t.time() + 600})
+        self.assertEqual(sm["done"], 1, self.logs)
+        self.assertTrue(sent)
+        self.assertFalse(any("No Flash-Lite model" in m for _, m in self.logs))
 
     def test_off_means_no_extra_request(self):
         sm, sent = self.run_with([], extra_calls=False)
@@ -2087,13 +2100,45 @@ class TopicSummaryRunTests(FakeRunTests):
         self.assertEqual(seen[0][1][1], {"about": "Sephu – Theist", "summary": RESULT.split(" – ")[-1].split("\n")[0]})
         self.assertEqual(sent, [("sent", "m"), ("sent", "gemini-3.5-flash-lite")])
 
-    def test_problems_keep_the_original_summaries(self):
-        for rewrite in (lambda k, m, i: ["only one"],  # wrong count
-                        lambda k, m, i: (_ for _ in ()).throw(RuntimeError("400 INVALID_ARGUMENT"))):
-            text, _ = self.run_with(rewrite)
-            self.assertEqual(text, RESULT)
+    def test_problems_make_the_stream_wait_then_it_finishes_later(self):
+        for bad in (lambda k, m, i: ["only one"],  # wrong count
+                    lambda k, m, i: (_ for _ in ()).throw(RuntimeError("400 INVALID_ARGUMENT"))):
+            mains = []
+            core.generate = lambda key, model, system, transcript: mains.append(model) or RESULT
+            core.rewrite_summaries = bad
+            r = self.make("aaaaaaaaaaa", form=TopicSummaryTests.FORM, model_choices=("m", "gemini-3.5-flash-lite"))
+            sm = r.run()
+            self.assertEqual((sm["saved"], sm["paused"]), ([], 1))  # not saved without the step it was asked for
+            core.rewrite_summaries = lambda k, m, i: [x["summary"].upper() for x in i]
+            r = self.make("aaaaaaaaaaa", form=TopicSummaryTests.FORM, model_choices=("m", "gemini-3.5-flash-lite"))
+            sm = r.run()
+            self.assertEqual(mains, ["m"])  # the main list was kept: the main model isn't asked again
+            self.assertIn("CONTINGENCY", Path(sm["saved"][0]).read_text(encoding="utf-8"))
+            self.assertEqual(list(Path(self.tmp.name, ".partial").glob("*.json")), [])
             for f in Path(self.tmp.name).glob("*.txt"):
                 f.unlink()
+
+    def test_saved_without_the_step_after_waiting_twice(self):
+        core.generate = lambda key, model, system, transcript: RESULT
+        core.rewrite_summaries = lambda k, m, i: (_ for _ in ()).throw(RuntimeError("503 UNAVAILABLE"))
+        for expect_saved in (False, False, True):
+            r = self.make("aaaaaaaaaaa", form=TopicSummaryTests.FORM, model_choices=("m", "gemini-3.5-flash-lite"))
+            r._sleep = lambda w: None
+            sm = r.run()
+            self.assertEqual(bool(sm["saved"]), expect_saved)
+        self.assertEqual(Path(sm["saved"][0]).read_text(encoding="utf-8"), RESULT)
+        self.assertTrue(any("saved without them" in m for _, m in self.logs))
+
+    def test_a_changed_prompt_starts_over(self):
+        core.generate = lambda key, model, system, transcript: RESULT
+        core.rewrite_summaries = lambda k, m, i: ["only one"]
+        self.make("aaaaaaaaaaa", form=TopicSummaryTests.FORM, model_choices=("m", "gemini-3.5-flash-lite")).run()
+        mains = []
+        core.generate = lambda key, model, system, transcript: mains.append(model) or RESULT
+        core.rewrite_summaries = lambda k, m, i: [x["summary"] for x in i]
+        form = dict(TopicSummaryTests.FORM, find="something else")
+        sm = self.make("aaaaaaaaaaa", form=form, model_choices=("m", "gemini-3.5-flash-lite")).run()
+        self.assertEqual((len(sm["saved"]), mains), (1, ["m"]))
 
     def test_off_or_hand_edited_prompt_means_no_request(self):
         text, sent = self.run_with(None, topic_summaries=False)
