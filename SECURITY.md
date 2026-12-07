@@ -17,7 +17,7 @@ public issue, and never include API keys, passwords or personal details.
 - There is no telemetry. Once a day it asks GitHub for the newest version number and shows a link if there's
   a newer one (can be turned off in Settings → App). It never downloads or installs anything by itself.
 
-Details are in the **Security** section of [README.md](README.md).
+Details are in [docs/SAFETY.md](docs/SAFETY.md).
 
 ## Downloading safely
 
