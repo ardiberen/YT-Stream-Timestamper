@@ -1509,13 +1509,15 @@ class ModelProblemTests(FakeRunTests):
         self.assertNotIn("b2", calls)  # never silently uses another model
 
     def test_cooling_or_out_models_get_no_request(self):
-        calls = []
-        core.generate = lambda key, model, system, transcript: calls.append(model) or "ok text"
+        calls = self.busy_main()
         import time as _t
-        sm = self.make("aaaaaaaaaaa", problem_choice="backup", backup_model="b2",
-                       cooloff={"m": _t.time() + 600}).run()
-        self.assertEqual((sm["done"], calls), (1, ["b2"]))
+        sm = self.make("aaaaaaaaaaa", problem_choice="backup", backup_model="b2", model_choices=("m", "b2", "b3"),
+                       cooloff={"m": _t.time() + 600, "b2": _t.time() + 600}).run()
+        # the model picked in Settings is always tried (twice); the cooling backup is skipped as a switch target
+        self.assertEqual((sm["done"], calls), (1, ["m", "m", "b3"]))
+        self.assertTrue(any("The backup model (b2) was busy a few minutes ago" in m for _, m in self.logs))
         calls.clear()
+        core.generate = lambda key, model, system, transcript: calls.append(model) or "ok text"
         sm = self.make("aaaaaaaaaaa", problem_choice="wait", out_today=("m",), skip_existing=False).run()
         self.assertEqual((calls, sm["gemini_wait"]), ([], "out"))
 

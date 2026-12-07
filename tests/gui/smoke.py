@@ -326,8 +326,9 @@ check(a.s["model_cooloff"].get(a.s["model"], 0) > time.time(), "the busy model c
 asked.clear(); used.clear()
 a.start()
 pump(lambda: a.btn_start.kw.get("state") == "normal", timeout=15)
-check(not asked and used == [lite, lite], "next run: no question, no request to the cooling model, and the "
-      "Flash-Lite helper's two requests: %r" % used)
+check(not asked and used == [a.s["model"], a.s["model"], lite, lite],
+      "next run: no question, the model picked in Settings still gets its 2 tries, then the remembered backup "
+      "with the Flash-Lite helper's two requests: %r" % used)
 a.s["model_problem_choice"] = "ask"; a.v_problem.set(appmod.PROBLEM_CHOICES["ask"]); a.s["model_cooloff"] = {}
 core.generate, core.generate_json = _gen, _gj7
 a.v_skip.set(True)
