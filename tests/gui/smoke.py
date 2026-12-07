@@ -330,6 +330,10 @@ check(not asked and used == [a.s["model"], a.s["model"], lite, lite],
       "next run: no question, the model picked in Settings still gets its 2 tries, then the remembered backup "
       "with the Flash-Lite helper's two requests: %r" % used)
 a.s["model_problem_choice"] = "ask"; a.v_problem.set(appmod.PROBLEM_CHOICES["ask"]); a.s["model_cooloff"] = {}
+a.v_host_segments.set(True); a.v_extra_calls.set(False); a._save_run_switches()
+check(a.s["host_segments"] is True and a.s["extra_calls"] is False, "Run page switches are remembered")
+check(core.RunConfig.from_settings(a.s).host_segments, "the run uses the Host segments switch")
+a.v_host_segments.set(False); a._save_run_switches()
 core.generate, core.generate_json = _gen, _gj7
 a.v_skip.set(True)
 a.urls_box.buf = ""

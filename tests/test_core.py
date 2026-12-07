@@ -1578,9 +1578,10 @@ class ModelProblemTests(FakeRunTests):
 class ExtraCallsTests(FakeRunTests):
     """A second, separate search for long non-debate calls, put in among the debate calls in time order."""
     FORM = {"find": "a caller argues against the host", "min_minutes": "4", "detail_on": True,
-            "detail_label": "Stance", "extra_on": True, "extra_min_minutes": "15", "extra_tag": "Non-debate"}
+            "detail_label": "Stance"}
+    SWITCHES = {"extra_calls": True}
     MAIN = ("Timestamps:\n\n00:00 – Intro\n\n00:12:30 – Mike – Christian – Length: ~22 minutes – Argues A\n\n"
-            "01:40:00 – Sue – Muslim – Length: ~17 minutes – Argues B\n")
+            "01:20:00 – Sue – Muslim – Length: ~17 minutes – Argues B\n")
     EXTRAS = {"segments": [
         {"start": "00:13:00", "end": "00:34:00", "name": "Mike", "summary": "same call as the debate one"},
         {"start": "00:50:00", "end": "01:15:00", "name": "Fenrirson", "summary": "Talks about philosophy"},
@@ -1590,7 +1591,7 @@ class ExtraCallsTests(FakeRunTests):
     def run_with(self, answers, **kw):
         sent = []
 
-        def fake_json(key, model, system, contents, thinking=True):
+        def fake_json(key, model, system, contents, thinking=True, schema=None):
             sent.append((model, system))
             a = answers.pop(0)
             if isinstance(a, Exception):
@@ -1600,8 +1601,9 @@ class ExtraCallsTests(FakeRunTests):
         core.generate_json = fake_json
         self.addCleanup(lambda: setattr(core, "generate_json", orig))
         core.generate = lambda key, model, system, transcript: self.calls.append(system) or self.MAIN
-        r = self.make("aaaaaaaaaaa", form=dict(self.FORM), backup_model="gemini-3.5-flash-lite",
-                      topic_summaries=False, **kw)
+        opts = {"form": dict(self.FORM), "backup_model": "gemini-3.5-flash-lite", "topic_summaries": False,
+                **self.SWITCHES, **kw}
+        r = self.make("aaaaaaaaaaa", **opts)
         sm = r.run()
         return sm, sent
 
@@ -1626,13 +1628,12 @@ class ExtraCallsTests(FakeRunTests):
         self.assertEqual(Path(sm["saved"][0]).read_text(encoding="utf-8"), self.MAIN)
 
     def test_off_means_no_extra_request(self):
-        self.FORM = dict(self.FORM, extra_on=False)
-        sm, sent = self.run_with([])
+        sm, sent = self.run_with([], extra_calls=False)
         self.assertEqual((sm["done"], sent), (1, []))
 
     def test_dedupe_and_insert_helpers(self):
         import prompt_builder as pb
-        extras = [{"start": 13 * 60, "end": 30 * 60}, {"start": 3000, "end": 4500}, {"start": 6100, "end": 7000}]
+        extras = [{"start": 13 * 60, "end": 30 * 60}, {"start": 3000, "end": 4500}, {"start": 4900, "end": 5800}]
         self.assertEqual([x["start"] for x in core.new_extra_calls(extras, self.MAIN)], [3000])
         f = pb.normalize_form(dict(self.FORM, trailing_period=True))
         rows = [(t, f"{core.fmt_ts(t)} – X{t}") for t in (9000, 3000, 4000)]
@@ -1641,7 +1642,65 @@ class ExtraCallsTests(FakeRunTests):
         self.assertEqual(starts, sorted(starts))
         self.assertTrue(out.endswith("\n\n.\n"))
         self.assertIn("X3000", pb.insert_entries("No qualifying segments found.\n", f, rows[1:2]))
-        self.assertTrue(pb.validate_form(dict(self.FORM, extra_min_minutes="abc")))
+
+    def test_hand_edited_prompt_skips_it(self):
+        sm, sent = self.run_with([], form=None)
+        self.assertEqual((sm["done"], sent), (1, []))
+        self.assertTrue(any("need the guided Prompt form" in m for _, m in self.logs))
+
+
+class HostSegmentsTests(ExtraCallsTests):
+    """The hosts' own segments and results announced on the show, from a separate search."""
+    SWITCHES = {"host_segments": True}
+    HOST = {"segments": [
+        {"start": "00:40:00", "end": "00:46:30", "host": "Jon", "type": "Announcement",
+         "summary": "Debate event in March"},
+        {"start": "00:13:00", "end": "00:20:00", "host": "Jon", "type": "Monologue", "summary": "during Mike's call"},
+        {"start": "01:10:00", "end": "01:11:30", "host": "Jon", "type": "Update", "summary": "too short"},
+        {"start": "01:40:00", "end": "01:52:00", "host": "Jon", "type": "Wrap-up", "summary": "Best and worst calls"},
+    ], "results": [
+        {"time": "01:44:00", "kind": "best", "names": ["Mike", "Fenrirson"]},
+        {"time": "01:47:00", "kind": "worst", "names": ["Dave"]},
+        {"time": "01:50:00", "kind": "bingo", "names": ["Sarah", "Tom", "Alex", "Extra"]},
+    ]}
+
+    def test_long_friendly_call_goes_in_time_order_with_its_tag(self):
+        sm, sent = self.run_with([json.dumps(self.HOST)])
+        self.assertEqual(sm["done"], 1, self.logs)
+        self.assertEqual(len(sent), 1)  # one request for a stream up to 2 hours
+        text = Path(sm["saved"][0]).read_text(encoding="utf-8")
+        self.assertIn("00:40:00 – Jon – Announcement – Length: ~6 minutes – Debate event in March", text)
+        self.assertIn("01:40:00 – Jon – Wrap-up – Length: ~12 minutes – Best and worst calls", text)
+        self.assertIn("01:44:00 – ⭐ Best callers: Mike, Fenrirson", text)
+        self.assertIn("01:47:00 – 💀 Worst caller: Dave", text)
+        self.assertIn("01:50:00 – 🏆 BINGO WINNER: Sarah 🏆 – 2nd place: Tom – 3rd place: Alex", text)
+        self.assertNotIn("Extra", text)
+        self.assertNotIn("during Mike's call", text)  # overlaps a listed call
+        self.assertNotIn("too short", text)  # under 3 minutes
+        starts = [t for t, _ in core.result_entries(text)]
+        self.assertEqual(starts, sorted(starts))
+        self.assertNotIn("Monologue", self.calls[0])  # the main search's instructions are unchanged
+
+    def test_results_lines_keep_their_wording_when_summaries_are_shortened(self):
+        core.rewrite_summaries = lambda key, model, items: [x["summary"].upper() for x in items]
+        sm, _ = self.run_with([json.dumps(self.HOST)], topic_summaries=True)
+        text = Path(sm["saved"][0]).read_text(encoding="utf-8")
+        self.assertIn("🏆 BINGO WINNER: Sarah 🏆 – 2nd place: Tom – 3rd place: Alex", text)
+        self.assertIn("DEBATE EVENT IN MARCH", text)
+
+    def test_results_seen_in_two_parts_are_listed_once_and_spaced_for_chapters(self):
+        merged = core.merge_results([{"start": 100, "kind": "bingo", "names": ["A"]},
+                                     {"start": 105, "kind": "bingo", "names": ["A", "B", "C"]}])
+        self.assertEqual(merged, [{"start": 105, "kind": "bingo", "names": ["A", "B", "C"]}])
+        self.assertEqual(core.free_time(100, [95, 105]), 120)
+        self.assertEqual(core.free_time(100, [80]), 100)
+
+    def test_off_means_no_extra_request(self):
+        sm, sent = self.run_with([], host_segments=False)
+        self.assertEqual((sm["done"], sent), (1, []))
+
+    def test_dedupe_and_insert_helpers(self):
+        pass  # covered by ExtraCallsTests
 
 
 class PlanSplitTests(unittest.TestCase):

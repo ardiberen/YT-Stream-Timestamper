@@ -22,14 +22,11 @@ DEFAULT_FORM = {
     "trailing_period": False,
     "chapters": True,  # add a 00:00 first line so YouTube makes chapters from a description
     "chapter_intro": "Intro",
-    # extra calls: a second, separate search for long conversations that aren't what "find" asks for (e.g. a
-    # friendly caller the host kept on for a long time). The main search and its instructions are unchanged.
-    "extra_on": False,
-    "extra_min_minutes": "15",
-    "extra_tag": "Non-debate",
-    "extra_find": "a caller or guest has a conversation with the host",
 }
 
+# Extra calls (Run page switch): a second, separate search for long conversations that aren't what "find" asks for,
+# e.g. a friendly caller the host kept on for a long time. The main search and its instructions are unchanged.
+EXTRA_FIND = "a caller or guest has a conversation with the host"
 EXTRA_IGNORE = "the host and moderators while no caller or guest is on, plus intros, ads and sponsor reads"
 
 BUILTIN_PRESETS: dict[str, dict] = {
@@ -102,21 +99,76 @@ def validate_form(form: dict) -> list[str]:
             errs.append("Minimum length can't be negative.")
     except ValueError:
         errs.append("Minimum length must be a number.")
-    if form.get("extra_on"):
-        try:
-            if float(str(form.get("extra_min_minutes", "")).strip() or 0) <= 0:
-                errs.append("The minimum length for extra calls must be more than 0 minutes.")
-        except ValueError:
-            errs.append("The minimum length for extra calls must be a number.")
     return errs
 
 
-def extra_form(form: dict) -> dict:
+def extra_form(form: dict, minutes: float) -> dict:
     """The form for the extra-calls search: every long conversation, with the same name and summary columns."""
     f = normalize_form(form)
-    f.update(find=f["extra_find"].strip() or DEFAULT_FORM["extra_find"], ignore=EXTRA_IGNORE,
-             min_minutes=str(f["extra_min_minutes"]).strip() or DEFAULT_FORM["extra_min_minutes"], detail_on=False)
+    f.update(find=EXTRA_FIND, ignore=EXTRA_IGNORE, min_minutes=f"{minutes:g}", detail_on=False)
     return f
+
+
+# ---------------------------------------------------------------- host segments (Run page switch)
+# A separate search for what the hosts do on their own (monologues, announcements, the end-of-show wrap-up) and for
+# results announced on the show (bingo winners, best and worst callers). The main search is unchanged.
+
+def build_host_prompt(form: dict) -> str:
+    f = normalize_form(form)
+    show, desc = f["show"].strip(), f["description"].strip()
+    who = f'the YouTube channel "{show}"' if show else "a YouTube live stream"
+    return "\n".join([
+        f"You are an expert transcript analyzer for {who}" + (f" ({desc.rstrip('.')})." if desc else "."),
+        "Each transcript line is [HH:MM:SS] followed by what was said from that time on. Speakers are not labeled, "
+        "so work out who is talking from context.",
+        "",
+        "Find two things.",
+        "",
+        "1. HOST SEGMENTS: stretches of at least {min_minutes} minutes where one of the hosts talks on their own, "
+        "with no caller or guest on, about something that stands on its own:",
+        "- a prepared monologue, rant or argument on a topic",
+        "- an announcement about the show or channel (schedule changes, events, upcoming debates or guests, new "
+        "projects)",
+        "- a reaction to news or a clip",
+        "- a serious personal or community update",
+        "- the end-of-show wrap-up (looking back on the show, its callers and its results)",
+        "Do NOT list: the hosts talking about the caller who just left (commentary after a call), tech problems, "
+        "audio checks and setup, waiting for or screening callers, reading chat or super chats and thanking donors, "
+        "ads and sponsor reads, small talk and banter between calls, intros and sign-offs.",
+        "For each: start (HH:MM:SS, when it begins), end (HH:MM:SS, when the host moves on to something else or a "
+        "caller joins), host (the host's name if it's said, else empty), type (one or two words, e.g. Monologue, "
+        "Announcement, News, Update, Wrap-up), summary (a few words naming the topics, without \"the host talks "
+        "about\").",
+        "",
+        "2. RESULTS ANNOUNCED ON THE SHOW, only if they really happen (usually near the end):",
+        "- bingo: the winners of the show's bingo game, in order: the winner, then 2nd place, then 3rd place (as "
+        "many as are named)",
+        "- best: the best callers of the show (for example from the host's scoring), best first",
+        "- worst: the worst callers of the show, worst first",
+        "For each: time (HH:MM:SS, when it's announced), kind (bingo, best or worst), names (as said; viewer "
+        "handles as close as you can).",
+        "",
+        "Rules: use timestamps that appear in the transcript, in time order. Never split one segment into several. "
+        "Answer only with JSON (empty lists if nothing qualifies).",
+    ]) + "\n"
+
+
+AWARD_EMOJI = ("🏆", "⭐", "💀")
+
+
+def render_award(form: dict, start: int, kind: str, names: list[str]) -> str:
+    """A results line: the bingo winner (with 2nd and 3rd place), or the best or worst callers."""
+    f = normalize_form(form)
+    sep = f" {f['separator']} "
+    ts = f"{start // 3600:02d}:{start % 3600 // 60:02d}:{start % 60:02d}"
+    if kind == "bingo":
+        parts = [f"🏆 BINGO WINNER: {names[0]} 🏆"]
+        parts += [f"{place} place: {n}" for place, n in zip(("2nd", "3rd"), names[1:3])]
+    else:
+        word = "Best" if kind == "best" else "Worst"
+        icon = "⭐" if kind == "best" else "💀"
+        parts = [f"{icon} {word} caller{'s' if len(names) > 1 else ''}: {', '.join(names)}"]
+    return ts + sep + sep.join(parts)
 
 
 def build_prompt(form: dict) -> str:

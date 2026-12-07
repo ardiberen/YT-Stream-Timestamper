@@ -132,6 +132,11 @@ class App(ctk.CTk):
         self.v_auto = bv(value=bool(s.get("auto_runs", True)))
         self.v_lite_helper = bv(value=bool(s.get("lite_helper", True)))
         self.v_topic_summaries = bv(value=bool(s.get("topic_summaries", True)))
+        self.v_extra_calls = bv(value=bool(s.get("extra_calls", False)))
+        self.v_extra_min = sv(value=n(s.get("extra_calls_minutes", 15)))
+        self.v_extra_tag = sv(value=str(s.get("extra_calls_tag") or "Non-debate"))
+        self.v_host_segments = bv(value=bool(s.get("host_segments", False)))
+        self.v_host_min = sv(value=n(s.get("host_segments_minutes", 3)))
         self.v_backlog_url = sv(value="")
         self.v_backlog_day = sv(value=n(s.get("backlog_per_day", worklist.BACKLOG_PER_DAY)))
         self.v_backlog_model = sv(value=s.get("backlog_model") or "gemini-3.5-flash-lite")
@@ -302,6 +307,14 @@ class App(ctk.CTk):
         self.btn_start.pack(side="left")
         self.btn_stop = ui.button(ctl, "■  Stop", self.stop, kind="danger", width=110, height=44, state="disabled")
         self.btn_stop.pack(side="left", padx=10)
+        xf = ctk.CTkFrame(ctl, fg_color="transparent")
+        xf.pack(side="left", padx=(10, 0))
+        ctk.CTkCheckBox(xf, text="Extra calls", variable=self.v_extra_calls, font=ui.font(13),
+                        command=self._save_run_switches).pack(anchor="w")
+        ctk.CTkCheckBox(xf, text="Host segments", variable=self.v_host_segments, font=ui.font(13),
+                        command=self._save_run_switches).pack(anchor="w", pady=(4, 0))
+        ui.button(ctl, "?", lambda: messagebox.showinfo(APP_NAME, self.RUN_SWITCHES_HELP), kind="ghost", width=30,
+                  height=30).pack(side="left", padx=(4, 0))
         ui.button(ctl, "Open output folder", self.open_output, kind="secondary", height=44).pack(side="right")
         self.btn_view = ui.button(ctl, "View results", lambda: self.show_page("results"), kind="secondary",
                                   height=44)
@@ -716,34 +729,9 @@ class App(ctk.CTk):
         e.pack(side="left")
         fw.append(e)
 
-        # extra calls: a separate search for long conversations the main search doesn't look for
-        o, i = ui.card(sc, "Extra calls", "Long calls that aren't what you're looking for above, but that the host "
-                                          "kept on for a long time (often worth listing).")
-        o.grid(row=3, column=0, sticky="ew", padx=14, pady=(0, 14))
-        xr = ctk.CTkFrame(i, fg_color="transparent")
-        xr.grid(row=0, column=0, columnspan=2, sticky="w")
-        c = ctk.CTkCheckBox(xr, text="Also list other calls of at least", variable=self.fv["extra_on"],
-                            font=ui.font(14))
-        c.pack(side="left")
-        fw.append(c)
-        e = ctk.CTkEntry(xr, textvariable=self.fv["extra_min_minutes"], width=60, height=34)
-        e.pack(side="left", padx=8)
-        fw.append(e)
-        ui.label(xr, "minutes, marked as", 14).pack(side="left", padx=(0, 8))
-        e = ctk.CTkEntry(xr, textvariable=self.fv["extra_tag"], width=150, height=34)
-        e.pack(side="left")
-        fw.append(e)
-        h = ui.hint(i, "They go in among the other entries in time order, so nobody misses them, with this label "
-                       "where the detail column goes. Found by a separate search with Flash-Lite after the main one "
-                       "(2 requests for a stream up to 2 hours, 6 for a 7-hour one; free keys get about 500 a day), so "
-                       "the main list isn't changed. "
-                       "Best for a host who drops most other callers quickly. Save it in that channel's preset.",
-                    wrap=700)
-        h.grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
-
         # layout (rarely changed, so folded away)
         o, i, _ = ui.section(sc, "Output format", "Separator, title line, blank lines and YouTube chapters.")
-        o.grid(row=4, column=0, sticky="ew", padx=14, pady=(0, 14))
+        o.grid(row=3, column=0, sticky="ew", padx=14, pady=(0, 14))
         lr = ctk.CTkFrame(i, fg_color="transparent")
         lr.grid(row=0, column=0, columnspan=2, sticky="w")
         ui.label(lr, "Separator", 14).pack(side="left")
@@ -778,7 +766,7 @@ class App(ctk.CTk):
         o, i, self._open_preview = ui.section(
             sc, "Instructions sent to the AI", "Built from the boxes above. Open to read it, or tick Advanced to "
                                                "edit it by hand ({min_minutes} becomes the minimum length).")
-        o.grid(row=5, column=0, sticky="ew", padx=14, pady=(0, 8))
+        o.grid(row=4, column=0, sticky="ew", padx=14, pady=(0, 8))
         i.grid_columnconfigure(0, weight=1)
         ctk.CTkCheckBox(i, text="Advanced: edit this text by hand", variable=self.v_adv, font=ui.font(13),
                         command=self.on_adv_toggle).grid(row=0, column=0, sticky="w", pady=(0, 8))
@@ -954,6 +942,22 @@ class App(ctk.CTk):
                  "After the list is made, one small Flash-Lite request rewrites each one-line summary as just its "
                  "topics (e.g. 'Contingency arguments for God' instead of 'Sephu calls in to debate the hosts "
                  "about...'). Only the summaries are sent; times and names never change. Guided Prompt form only.")
+        ef = ctk.CTkFrame(i, fg_color="transparent")
+        ui.label(ef, "at least", 13).pack(side="left")
+        ctk.CTkEntry(ef, textvariable=self.v_extra_min, width=50, height=32).pack(side="left", padx=6)
+        ui.label(ef, "minutes, marked as", 13).pack(side="left")
+        ctk.CTkEntry(ef, textvariable=self.v_extra_tag, width=140, height=32).pack(side="left", padx=6)
+        r = srow(i, r, "Extra calls", ef,
+                 "Turned on with the 'Extra calls' box next to Start. Long calls that aren't what the Prompt page "
+                 "looks for (e.g. a friendly caller on a debate show that the host kept on), put in among the other "
+                 "entries in time order with this label.")
+        hf = ctk.CTkFrame(i, fg_color="transparent")
+        ui.label(hf, "at least", 13).pack(side="left")
+        ctk.CTkEntry(hf, textvariable=self.v_host_min, width=50, height=32).pack(side="left", padx=6)
+        ui.label(hf, "minutes", 13).pack(side="left")
+        r = srow(i, r, "Host segments", hf,
+                 "Turned on with the 'Host segments' box next to Start. Monologues, announcements, news reactions "
+                 "and the end-of-show wrap-up, plus bingo winners and best/worst callers when they're announced.")
         srow(i, r, "Merge captions into", self._with_unit(i, self.v_merge, "second blocks (0 = off)"),
              "Fewer, longer lines use fewer tokens. Timestamps can be up to this many seconds early. 15 is a good "
              "balance; up to 60 is allowed.")
@@ -1300,6 +1304,8 @@ class App(ctk.CTk):
             s["max_videos"] = num(self.v_max, "Newest videos", int)
             s["max_retries"] = max(1, num(self.v_retries, "Tries when Gemini is busy", int))
             s["merge_seconds"] = min(60, num(self.v_merge, "Merge captions into", int))
+            s["extra_calls_minutes"] = max(1, num(self.v_extra_min, "Extra calls: at least", int))
+            s["host_segments_minutes"] = max(1, num(self.v_host_min, "Host segments: at least", int))
             s["backlog_per_day"] = num(self.v_backlog_day, "Backlog streams per day", int)
             s["backlog_model"] = self.v_backlog_model.get().strip() or "gemini-3.5-flash-lite"
         except ValueError as e:
@@ -1322,6 +1328,9 @@ class App(ctk.CTk):
         s["auto_runs"] = bool(self.v_auto.get())
         s["lite_helper"] = bool(self.v_lite_helper.get())
         s["topic_summaries"] = bool(self.v_topic_summaries.get())
+        s["extra_calls"] = bool(self.v_extra_calls.get())
+        s["host_segments"] = bool(self.v_host_segments.get())
+        s["extra_calls_tag"] = self.v_extra_tag.get().strip() or "Non-debate"
         s["transcribe_then_timestamps"] = bool(self.v_then_ts.get())
         s["whisper_model"] = self.v_whisper.get() if self.v_whisper.get() in transcribe.MODELS else "base"
         adv = bool(self.v_adv.get())
@@ -1852,6 +1861,18 @@ class App(ctk.CTk):
             self.v_problem.set(PROBLEM_CHOICES[self.s["model_problem_choice"]])
             self.persist()
         return (choice, picked)
+
+    def _save_run_switches(self):
+        self.s["extra_calls"] = bool(self.v_extra_calls.get())
+        self.s["host_segments"] = bool(self.v_host_segments.get())
+        self.persist()
+
+    RUN_SWITCHES_HELP = (
+        "Extra calls: also list long calls that aren't what the Prompt page looks for, e.g. a friendly caller the "
+        "host kept on (Settings → AI requests sets the length and label). Host segments: also list the hosts' "
+        "monologues, announcements, news reactions and end-of-show wrap-up, plus bingo winners and best/worst "
+        "callers. Each is a separate Flash-Lite search after the main one (about 1-2 requests per 90 minutes of "
+        "stream), put in among the entries in time order. Guided Prompt form only.")
 
     # ================================================================== queue -> UI
     def _config_log_tags(self):
