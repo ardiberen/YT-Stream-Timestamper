@@ -235,6 +235,7 @@ class FakeRunTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.logs = []
+        core._SENT.clear()  # the per-minute record is shared by runs in one app; each test starts fresh
         self.orig_dl, self.orig_gen = core.download_text, core.generate
         self.orig_rw = core.rewrite_summaries
         self.rewrites = []
@@ -1701,6 +1702,63 @@ class HostSegmentsTests(ExtraCallsTests):
 
     def test_dedupe_and_insert_helpers(self):
         pass  # covered by ExtraCallsTests
+
+
+class PerMinuteLimitTests(FakeRunTests):
+    """Free keys' per-minute limit on how much text a model is sent: waited out, never a failure."""
+    TPM = ("429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'You exceeded your current quota. * Quota "
+           "exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_input_token_count, "
+           "limit: 250000', 'details': [{'quotaId': 'GenerateContentInputTokensPerModelPerMinute-FreeTier'}, "
+           "{'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '38s'}]}}")
+
+    def test_waited_out_even_with_one_try(self):
+        calls, waits = [], []
+
+        def gen(key, model, system, transcript):
+            calls.append(model)
+            if len(calls) == 1:
+                raise RuntimeError(self.TPM)
+            return "ok text"
+        core.generate = gen
+        r = self.make("aaaaaaaaaaa", max_retries=1)
+        r._sleep = lambda w: w >= 30 and waits.append(w)
+        sm = r.run()
+        self.assertEqual((sm["done"], calls), (1, ["m", "m"]))
+        self.assertTrue(60 <= waits[0] <= 80, waits)
+        self.assertTrue(any("not counted as a try" in m and "too much text" in m for _, m in self.logs))
+
+    def test_kept_hitting_it_switches_model(self):
+        calls = []
+
+        def gen(key, model, system, transcript):
+            calls.append(model)
+            if model == "m":
+                raise RuntimeError(self.TPM)
+            return "ok text"
+        core.generate = gen
+        sm = self.make("aaaaaaaaaaa", problem_choice="backup", backup_model="b").run()
+        self.assertEqual(sm["done"], 1)
+        self.assertEqual(calls, ["m"] * (core.MINUTE_LIMIT_TRIES + 1) + ["b"])
+
+    def test_big_requests_to_one_model_are_spaced_out(self):
+        waits = []
+        r = self.make("aaaaaaaaaaa")
+        r._sleep = waits.append
+        r._pace("m", 150_000)
+        r._pace("other", 150_000)  # each model has its own limit
+        self.assertEqual(waits, [])
+        r._pace("m", 150_000)  # 300K in a minute would go over
+        self.assertEqual(len(waits), 1)
+        self.assertTrue(55 <= waits[0] <= 61, waits)
+        self.assertTrue(any("per-minute limit" in m for _, m in self.logs))
+
+    def test_small_requests_never_wait(self):
+        waits = []
+        r = self.make("aaaaaaaaaaa")
+        r._sleep = waits.append
+        for _ in range(20):
+            r._pace("m", 5_000)
+        self.assertEqual(waits, [])
 
 
 class PlanSplitTests(unittest.TestCase):

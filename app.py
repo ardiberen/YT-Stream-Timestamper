@@ -307,14 +307,16 @@ class App(ctk.CTk):
         self.btn_start.pack(side="left")
         self.btn_stop = ui.button(ctl, "■  Stop", self.stop, kind="danger", width=110, height=44, state="disabled")
         self.btn_stop.pack(side="left", padx=10)
-        xf = ctk.CTkFrame(ctl, fg_color="transparent")
-        xf.pack(side="left", padx=(10, 0))
-        ctk.CTkCheckBox(xf, text="Extra calls", variable=self.v_extra_calls, font=ui.font(13),
-                        command=self._save_run_switches).pack(anchor="w")
-        ctk.CTkCheckBox(xf, text="Host segments", variable=self.v_host_segments, font=ui.font(13),
-                        command=self._save_run_switches).pack(anchor="w", pady=(4, 0))
-        ui.button(ctl, "?", lambda: messagebox.showinfo(APP_NAME, self.RUN_SWITCHES_HELP), kind="ghost", width=30,
-                  height=30).pack(side="left", padx=(4, 0))
+        # also look for: two optional extra searches, side by side, with a round "?" like the rest of the app
+        ctk.CTkCheckBox(ctl, text="Extra calls", variable=self.v_extra_calls, font=ui.font(13), checkbox_width=20,
+                        checkbox_height=20, command=self._save_run_switches).pack(side="left", padx=(14, 0))
+        ctk.CTkCheckBox(ctl, text="Host segments", variable=self.v_host_segments, font=ui.font(13),
+                        checkbox_width=20, checkbox_height=20,
+                        command=self._save_run_switches).pack(side="left", padx=(10, 0))
+        ctk.CTkButton(ctl, text="?", width=22, height=22, corner_radius=11, fg_color=ui.SECONDARY,
+                      hover_color=ui.SECONDARY_HOVER, text_color=ui.MUTED, font=ui.font(12, "bold"),
+                      command=lambda: messagebox.showinfo(APP_NAME, self.RUN_SWITCHES_HELP)).pack(side="left",
+                                                                                                  padx=(2, 0))
         ui.button(ctl, "Open output folder", self.open_output, kind="secondary", height=44).pack(side="right")
         self.btn_view = ui.button(ctl, "View results", lambda: self.show_page("results"), kind="secondary",
                                   height=44)

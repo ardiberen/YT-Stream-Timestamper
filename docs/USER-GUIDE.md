@@ -51,6 +51,7 @@ Two boxes next to Stop on the Run page. Each one is a separate Flash-Lite search
 
 - **Gemini 4 Hydrogen** is the default: the most accurate free model in testing. **Gemini 3.5 Flash-Lite** is the backup.
 - Free keys get a number of requests **per model, per day**: about 20 for Hydrogen and the Flash models, about 500 for the Flash-Lite models. Limits reset at midnight Pacific time. One stream normally uses one request. [Google AI Studio](https://aistudio.google.com) shows your key's real limits.
+- Free keys also limit how much text a model can be sent **per minute** (about 250,000 tokens; one 10-hour stream is over half of that). The app keeps count and waits before going over, and if Google still says the minute's limit is used up, it waits a minute and asks again. That isn't counted as a try. In Google AI Studio this is the **TPM** column; **RPD** is requests per day.
 - The Run page and Settings show how many requests the app used today per model, and which ones ran out.
 - The Backlog uses Flash-Lite by default because of its larger free limit.
 
