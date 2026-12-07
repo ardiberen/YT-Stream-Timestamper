@@ -1505,6 +1505,33 @@ class ModelProblemTests(FakeRunTests):
         self.assertEqual((calls, sm["gemini_wait"]), ([], "out"))
 
 
+    def test_cooled_model_with_nothing_else_is_asked_anyway(self):
+        calls = []
+        core.generate = lambda key, model, system, transcript: calls.append(model) or "ok text"
+        import time as _t
+        cool = {"m": _t.time() + 600}
+        sm = self.make("aaaaaaaaaaa", problem_choice="backup", backup_model="", model_choices=("m",),
+                       cooloff=cool).run()
+        self.assertEqual((sm["done"], calls), (1, ["m"]))  # one busy answer earlier doesn't block a whole run
+        self.assertNotIn("m", cool)
+
+    def test_backup_unusable_moves_to_the_next_free_model(self):
+        calls = self.busy_main()
+        import time as _t
+        sm = self.make("aaaaaaaaaaa", problem_choice="backup", backup_model="m", max_retries=1,
+                       model_choices=("gemini-4-argon", "big-flash", "m", "other-lite"),
+                       cooloff={"m": _t.time() - 1}).run()
+        self.assertEqual(sm["done"], 1)
+        self.assertEqual(calls, ["m", "other-lite"])  # another Lite model first, never the paid-only one
+
+    def test_backup_never_switches_to_a_paid_only_model(self):
+        calls = self.busy_main()
+        sm = self.make("aaaaaaaaaaa", problem_choice="backup", backup_model="", max_retries=1,
+                       model_choices=("gemini-4-argon",)).run()
+        self.assertEqual((sm["waiting"], sm["gemini_wait"]), (1, "busy"))
+        self.assertNotIn("gemini-4-argon", calls)
+
+
 class PlanSplitTests(unittest.TestCase):
     def test_waiting_first_and_each_list_needs_its_model(self):
         s = {"backlog_per_day": 3}

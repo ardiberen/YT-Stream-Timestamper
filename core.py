@@ -739,6 +739,9 @@ SEGMENT_SCHEMA = {
 _THINKING_REFUSED_RE = re.compile(r"think", re.I)
 
 
+PAID_ONLY_MODELS = {"gemini-4-argon"}  # never switched to automatically (free keys can't use them)
+
+
 def is_lite_model(model: str) -> bool:
     return "lite" in (model or "").lower()
 
@@ -1637,6 +1640,22 @@ class Runner:
         names = list(dict.fromkeys([self.cfg.backup_model, *self.cfg.model_choices]))
         return [m for m in names if m and m != self._model and self._available(m)]
 
+    def _fallbacks(self) -> list[str]:
+        """Models the 'switch to the backup' choice may move to, best first: the backup, then the other Lite models
+        (the most free requests a day), then the other free models. Never a paid-only one."""
+        others = [m for m in self.cfg.model_choices if m not in PAID_ONLY_MODELS]
+        names = [self.cfg.backup_model, *[m for m in others if is_lite_model(m)], *others]
+        return [m for m in dict.fromkeys(names) if m and m != self._model and self._available(m)]
+
+    def _skip_cooled(self) -> bool:
+        """A model that was busy a few minutes ago is only skipped when there's another one to move to.
+        With nothing else, it's asked again anyway: a busy spell is often over within minutes."""
+        if self.cfg.problem_choice == "backup":
+            return bool(self._fallbacks())
+        if self.cfg.problem_choice == "ask" and self._ask_problem is not None:
+            return bool(self._alternatives())
+        return False
+
     def _model_problem(self, kind: str) -> None:
         """The current model is 'busy' or 'out' (of today's requests). Switch model, or raise GeminiWait /
         GeminiCancel, following the person's choice (asked, remembered, or 'wait' when nobody's there)."""
@@ -1656,11 +1675,13 @@ class Runner:
                 answer = self._ask_problem(kind, model, options) or ("wait", "")
                 choice, pick = answer[0], answer[1] if len(answer) > 1 else ""
         if choice == "backup":
-            pick = self.cfg.backup_model if self._available(self.cfg.backup_model) and \
-                self.cfg.backup_model != model else ""
+            fallbacks = self._fallbacks()
+            pick = fallbacks[0] if fallbacks else ""
             if not pick:
-                self.log(f"{model} {what}, and the backup model can't be used right now either.", "warn")
+                self.log(f"{model} {what}, and no other free model can be used right now either.", "warn")
                 choice = "wait"
+            elif pick != self.cfg.backup_model and self.cfg.backup_model and self.cfg.backup_model != model:
+                self.log(f"The backup model ({self.cfg.backup_model}) can't be used right now either.", "warn")
         if choice in ("model", "backup") and pick:
             self.log(f"{model} {what}. Using {pick} instead: asking it now (a long stream can take a few "
                      "minutes).", "warn")
@@ -1724,6 +1745,11 @@ class Runner:
             if not self._available(self._model):
                 until = (self.cfg.cooloff or {}).get(self._model, 0)
                 if until > time.time() and self._model not in self.cfg.out_today and self._model not in self._out:
+                    if not self._skip_cooled():
+                        self.log(f"{self._model} was busy a few minutes ago, but no other model can be used, "
+                                 "so it's being asked again anyway.")
+                        self.cfg.cooloff.pop(self._model, None)
+                        continue
                     self.log(f"{self._model} was busy a few minutes ago, so it isn't being asked again until "
                              f"{time.strftime('%H:%M', time.localtime(until))} (no request sent).", "warn")
                 self._model_problem("out" if (self._model in self.cfg.out_today or self._model in self._out)
