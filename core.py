@@ -2228,7 +2228,8 @@ class Runner:
 
     # ---- main loop
     def run(self) -> dict:
-        summary = {"done": 0, "skipped": 0, "failed": 0, "waiting": 0, "stopped": False, "blocked": False,
+        summary = {"done": 0, "skipped": 0, "failed": 0, "waiting": 0, "paused": 0, "stopped": False,
+                   "blocked": False,
                    "api_key_problem": False, "daily_limit": False, "error": "", "saved": [], "needs_file": [],
                    "capped": 0, "outcomes": {}, "waiting_list": []}
         try:
@@ -2299,15 +2300,16 @@ class Runner:
             summary["daily_limit"] = e.kind == "out"
             later = [(x[1], x[1]) for x in self._remaining if x[0] == "video"]
             for vid, _ in later:
-                summary["outcomes"][vid] = "waiting"
+                summary["outcomes"][vid] = "paused"  # Gemini, not the captions: a backlog stream stays in the backlog
                 self.waiting.append((vid, self._titles.get(vid, vid)))
-            summary["waiting"] += len(later)
+            summary["paused"] += len(later)
             files_left = [x for x in self._remaining if x[0] == "file"]
             why = ("is busy right now" if e.kind == "busy" else
                    "has used up today's requests on this key (they reset at midnight Pacific time)")
             msg = f"{e.model} {why}, so the run paused."
             if later:
-                msg += f" {len(later)} stream(s) went on the waiting list and run on their own later (Queue page)."
+                msg += (f" {len(later)} stream(s) will be tried again on their own " +
+                        ("in about 15 minutes" if e.kind == "busy" else "once the requests reset") + " (Queue page).")
             if files_left:
                 msg += f" {len(files_left)} caption file(s) weren't done: press Start again later."
             self.log(msg, "warn")

@@ -2031,6 +2031,8 @@ class App(ctk.CTk):
                f"{sm['failed']} failed"
         if sm.get("waiting"):
             text += f", {sm['waiting']} waiting for captions"
+        if sm.get("paused"):
+            text += f", {sm['paused']} waiting for Gemini"
         text += "."
         if sm["stopped"]:
             text = "Stopped. " + text
@@ -2068,10 +2070,12 @@ class App(ctk.CTk):
                               "signs in.\n\nWait several hours (or until tomorrow) before using links again. "
                               "Caption files from YouTube Studio work in the meantime.")
         elif sm.get("gemini_wait"):
-            n = sum(1 for v in (sm.get("outcomes") or {}).values() if v == "waiting")
-            why = "is busy" if sm["gemini_wait"] == "busy" else "is out of today's free requests"
-            self.show_banner(f"{sm.get('gemini_wait_model')} {why}, so {n} stream{'s' if n != 1 else ''} went on "
-                             "the waiting list. They run on their own later while the app is open.", "warn",
+            n = sum(1 for v in (sm.get("outcomes") or {}).values() if v == "paused")
+            busy = sm["gemini_wait"] == "busy"
+            why = "is busy" if busy else "is out of today's free requests"
+            when = "in about 15 minutes" if busy else "once the requests reset"
+            self.show_banner(f"{sm.get('gemini_wait_model')} {why}, so {n} stream{'s' if n != 1 else ''} will be "
+                             f"tried again {when}, on their own while the app is open.", "warn",
                              "Open Queue page", lambda: self.show_page("queue"))
         elif sm.get("needs_file"):
             n = len(sm["needs_file"])
@@ -2093,8 +2097,11 @@ class App(ctk.CTk):
     def _update_worklist(self, sm: dict):
         """Every run (automatic or not) updates the Queue page's lists."""
         before = {w["id"] for w in worklist.waiting(self.s)}
-        worklist.apply_outcomes(self.s, sm.get("outcomes") or {}, dict(sm.get("waiting_list") or []))
-        new = [v for v, _ in sm.get("waiting_list") or [] if v not in before]
+        busy = sm.get("gemini_wait") == "busy"
+        worklist.apply_outcomes(self.s, sm.get("outcomes") or {}, dict(sm.get("waiting_list") or []),
+                                paused_retry=worklist.BUSY_RETRY_SECONDS if busy else None)
+        outcomes = sm.get("outcomes") or {}
+        new = [v for v, _ in sm.get("waiting_list") or [] if v not in before and outcomes.get(v) != "paused"]
         if new:
             self._append_log(f"{len(new)} stream(s) added to the waiting list. While the app is open it checks them "
                              "about once an hour and runs them when the captions appear (Queue page).", "info")

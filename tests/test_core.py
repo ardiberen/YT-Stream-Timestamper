@@ -1010,7 +1010,7 @@ class GeminiDailyLimitTests(FakeRunTests):
         core.generate = gen
         sm = self.make("aaaaaaaaaaa\nbbbbbbbbbbb", min_stream_minutes=5).run()
         self.assertEqual(len(calls), 1)  # no retries, nothing sent for the second stream
-        self.assertEqual((sm["gemini_wait"], sm["waiting"]), ("out", 2))  # both wait for later, nothing failed
+        self.assertEqual((sm["gemini_wait"], sm["paused"]), ("out", 2))  # both wait for later, nothing failed
         self.assertEqual([v for v, _ in sm["waiting_list"]], ["aaaaaaaaaaa", "bbbbbbbbbbb"])
         self.assertTrue(any("midnight Pacific" in m for _, m in self.logs))
 
@@ -1223,7 +1223,7 @@ class GeminiRetryTests(FakeRunTests):
         r = self.make("aaaaaaaaaaa", max_retries=3)
         r._sleep = lambda s: None
         sm = r.run()
-        self.assertEqual((len(calls), sm["failed"], sm["waiting"], sm["gemini_wait"]), (3, 0, 1, "busy"))
+        self.assertEqual((len(calls), sm["failed"], sm["paused"], sm["gemini_wait"]), (3, 0, 1, "busy"))
 
     def test_uses_googles_retry_delay(self):
         waits = []
@@ -1428,6 +1428,17 @@ class WorklistTests(unittest.TestCase):
         self.assertEqual(worklist.waiting(s), [])
         self.assertEqual(worklist.backlog(s)[0]["failed"], 1)
 
+    def test_paused_for_gemini_keeps_backlog_streams_and_retries_busy_soon(self):
+        s = {}
+        worklist.add_backlog(s, "u", "u", [("bbbbbbbbbbb", "Old")], now=self.T0)
+        worklist.apply_outcomes(s, {"bbbbbbbbbbb": "paused", "aaaaaaaaaaa": "paused"}, {"aaaaaaaaaaa": "New"},
+                                now=self.T0, paused_retry=worklist.BUSY_RETRY_SECONDS)
+        b = worklist.backlog(s)[0]
+        self.assertEqual([x["id"] for x in b["pending"]], ["bbbbbbbbbbb"])  # still to do, not "failed"
+        self.assertEqual(int(b.get("failed", 0)), 0)
+        self.assertEqual([w["id"] for w in worklist.waiting(s)], ["aaaaaaaaaaa"])
+        self.assertEqual(worklist.waiting(s)[0]["next_check"], self.T0 + 15 * 60)
+
     def test_run_cap_respected(self):
         s = {"backlog_per_day": 50}
         worklist.add_backlog(s, "u", "u", [(f"{i:011d}", "") for i in range(30)], now=self.T0)
@@ -1493,7 +1504,7 @@ class ModelProblemTests(FakeRunTests):
         r = self.make("aaaaaaaaaaa", problem_choice="ask", backup_model="b2")
         r._ask_problem = lambda kind, model, options: ("wait", "")
         sm = r.run()
-        self.assertEqual((sm["done"], sm["waiting"], sm["gemini_wait"]), (0, 1, "busy"))
+        self.assertEqual((sm["done"], sm["paused"], sm["gemini_wait"]), (0, 1, "busy"))
 
     def test_ask_and_cancel(self):
         self.busy_main()
@@ -1501,12 +1512,12 @@ class ModelProblemTests(FakeRunTests):
         r._ask_problem = lambda kind, model, options: ("cancel", "")
         sm = r.run()
         self.assertTrue(sm["stopped"])
-        self.assertEqual(sm["waiting"], 0)
+        self.assertEqual(sm["paused"], 0)
 
     def test_nobody_to_ask_means_wait(self):
         calls = self.busy_main()
         sm = self.make("aaaaaaaaaaa", problem_choice="ask", backup_model="b2").run()  # automatic run: no asker
-        self.assertEqual((sm["waiting"], sm["gemini_wait"]), (1, "busy"))
+        self.assertEqual((sm["paused"], sm["gemini_wait"]), (1, "busy"))
         self.assertNotIn("b2", calls)  # never silently uses another model
 
     def test_cooling_or_out_models_get_no_request(self):
@@ -1546,7 +1557,7 @@ class ModelProblemTests(FakeRunTests):
         calls = self.busy_main()
         sm = self.make("aaaaaaaaaaa", problem_choice="backup", backup_model="", max_retries=1,
                        model_choices=("gemini-4-argon",)).run()
-        self.assertEqual((sm["waiting"], sm["gemini_wait"]), (1, "busy"))
+        self.assertEqual((sm["paused"], sm["gemini_wait"]), (1, "busy"))
         self.assertNotIn("gemini-4-argon", calls)
 
 
@@ -1560,7 +1571,7 @@ class ModelProblemTests(FakeRunTests):
         sm = self.make("aaaaaaaaaaa", problem_choice="backup", backup_model="b-lite",
                        model_choices=("m", "b-lite", "c-lite", "d", "e")).run()
         self.assertEqual(calls, ["m", "m", "b-lite", "c-lite"])  # selected model twice, then 2 others once each
-        self.assertEqual((sm["waiting"], sm["gemini_wait"]), (1, "busy"))
+        self.assertEqual((sm["paused"], sm["gemini_wait"]), (1, "busy"))
 
     def test_second_other_model_answers(self):
         calls = []
