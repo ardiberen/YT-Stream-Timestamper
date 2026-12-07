@@ -716,9 +716,34 @@ class App(ctk.CTk):
         e.pack(side="left")
         fw.append(e)
 
+        # extra calls: a separate search for long conversations the main search doesn't look for
+        o, i = ui.card(sc, "Extra calls", "Long calls that aren't what you're looking for above, but that the host "
+                                          "kept on for a long time (often worth listing).")
+        o.grid(row=3, column=0, sticky="ew", padx=14, pady=(0, 14))
+        xr = ctk.CTkFrame(i, fg_color="transparent")
+        xr.grid(row=0, column=0, columnspan=2, sticky="w")
+        c = ctk.CTkCheckBox(xr, text="Also list other calls of at least", variable=self.fv["extra_on"],
+                            font=ui.font(14))
+        c.pack(side="left")
+        fw.append(c)
+        e = ctk.CTkEntry(xr, textvariable=self.fv["extra_min_minutes"], width=60, height=34)
+        e.pack(side="left", padx=8)
+        fw.append(e)
+        ui.label(xr, "minutes, marked as", 14).pack(side="left", padx=(0, 8))
+        e = ctk.CTkEntry(xr, textvariable=self.fv["extra_tag"], width=150, height=34)
+        e.pack(side="left")
+        fw.append(e)
+        h = ui.hint(i, "They go in among the other entries in time order, so nobody misses them, with this label "
+                       "where the detail column goes. Found by a separate search with Flash-Lite after the main one "
+                       "(2 requests for a stream up to 2 hours, 6 for a 7-hour one; free keys get about 500 a day), so "
+                       "the main list isn't changed. "
+                       "Best for a host who drops most other callers quickly. Save it in that channel's preset.",
+                    wrap=700)
+        h.grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
+
         # layout (rarely changed, so folded away)
         o, i, _ = ui.section(sc, "Output format", "Separator, title line, blank lines and YouTube chapters.")
-        o.grid(row=3, column=0, sticky="ew", padx=14, pady=(0, 14))
+        o.grid(row=4, column=0, sticky="ew", padx=14, pady=(0, 14))
         lr = ctk.CTkFrame(i, fg_color="transparent")
         lr.grid(row=0, column=0, columnspan=2, sticky="w")
         ui.label(lr, "Separator", 14).pack(side="left")
@@ -753,7 +778,7 @@ class App(ctk.CTk):
         o, i, self._open_preview = ui.section(
             sc, "Instructions sent to the AI", "Built from the boxes above. Open to read it, or tick Advanced to "
                                                "edit it by hand ({min_minutes} becomes the minimum length).")
-        o.grid(row=4, column=0, sticky="ew", padx=14, pady=(0, 8))
+        o.grid(row=5, column=0, sticky="ew", padx=14, pady=(0, 8))
         i.grid_columnconfigure(0, weight=1)
         ctk.CTkCheckBox(i, text="Advanced: edit this text by hand", variable=self.v_adv, font=ui.font(13),
                         command=self.on_adv_toggle).grid(row=0, column=0, sticky="w", pady=(0, 8))

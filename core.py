@@ -466,6 +466,35 @@ def ts_seconds(ts: str) -> int:
     return parts[0] * 3600 + parts[1] * 60 + parts[2]
 
 
+_ENTRY_LENGTH_RE = re.compile(r"~\s*(\d+)\s*min", re.I)
+
+
+def new_extra_calls(extras: list[dict], text: str) -> list[dict]:
+    """The extra search's segments that aren't already in the result: a segment overlapping an entry (by more than
+    a third of the shorter one, or starting within 3 minutes of it) is the same conversation."""
+    entries = [(t, rest) for t, rest in result_entries(text) if t > 0]
+    spans = []
+    for k, (t, rest) in enumerate(entries):
+        m = _ENTRY_LENGTH_RE.search(rest)
+        if m:
+            end = t + int(m.group(1)) * 60
+        else:
+            end = entries[k + 1][0] if k + 1 < len(entries) else t + 600
+        spans.append((t, max(end, t + 60)))
+    out = []
+    for x in extras:
+        start, end = x["start"], x["end"] if x.get("end") is not None else x["start"] + 60
+        same = False
+        for a, b in spans:
+            overlap = min(end, b) - max(start, a)
+            if abs(start - a) <= 180 or overlap > min(end - start, b - a) / 3:
+                same = True
+                break
+        if not same:
+            out.append(x)
+    return out
+
+
 def result_entries(text: str) -> list[tuple[int, str]]:
     """(start seconds, the rest of the line) for each line of a result that starts with a timestamp."""
     out = []
@@ -1375,6 +1404,8 @@ class Runner:
         if not text.strip():
             self.log(f"{title[:60]}: Gemini returned an empty answer (possibly blocked). Nothing saved.", "error")
             return "failed"
+        if self.cfg.form is not None and self.cfg.form.get("extra_on"):
+            text = self._extra_calls(text, "\n".join(sent), duration)
         if self.cfg.form is not None and self.cfg.topic_summaries:
             text = self._topic_summaries(text)
         out_path.write_text(text, encoding="utf-8")
@@ -1741,6 +1772,52 @@ class Runner:
                 return text
             return replace_summaries(text, self.cfg.form, found, new)
         return text
+
+    def _extra_calls(self, text: str, transcript: str, duration: Optional[float]) -> str:
+        """A second, separate search (Flash-Lite) for long conversations that aren't in the result yet, e.g. a
+        friendly caller the host kept on for a long time. Each is put in among the entries in time order, labelled
+        with the preset's tag. The main search is untouched; any problem here keeps the result as it is."""
+        import prompt_builder as pb
+
+        f = pb.extra_form(self.cfg.form)
+        tag = str(self.cfg.form.get("extra_tag") or "").strip() or pb.DEFAULT_FORM["extra_tag"]
+        mins = pb._min(f)
+        lite = [m for m in dict.fromkeys([self._model, self.cfg.backup_model, *self.cfg.model_choices])
+                if m and is_lite_model(m) and self._available(m)]
+        if not lite:
+            self.log("No Flash-Lite model is available right now, so no extra calls were looked for.", "warn")
+            return text
+        lines = transcript.splitlines()
+        parts = split_transcript_parts(lines)
+        self.log(f"Extra calls: looking for other conversations of {mins:g}+ minutes with {lite[0]} "
+                 f"({len(parts)} part(s), up to {2 * len(parts)} requests) ...")
+        system = build_system_prompt(pb.build_data_prompt(f), mins)
+        keep = (self._model, self._switches, set(self._busy_now))
+        self._model = lite[0]
+        found = []
+        try:
+            for i, part in enumerate(parts, 1):
+                got = self._helper_part(system, part, i, len(parts))
+                if got is None or got is _UNREADABLE:
+                    self.log("  the extra search didn't work out; the result is kept as it is.", "warn")
+                    return text
+                found.append(got)
+        except (GeminiWait, GeminiDailyLimit):
+            self.log("  no model could do the extra search right now; the result is kept as it is.", "warn")
+            return text
+        finally:
+            self._model, self._switches, self._busy_now = keep
+        segs = found[0] if len(found) == 1 else merge_part_segments(found)
+        repair_hour_typos(segs, lines, duration)
+        segs = [x for x in tidy_segments(segs, mins, duration) if x.get("end") is not None]
+        new = new_extra_calls(segs, text)
+        if not new:
+            self.log(f"  no extra calls beyond the ones already listed ({len(segs)} long conversation(s) found).")
+            return text
+        self.log(f"  added {len(new)} extra call(s), marked '{tag}': " +
+                 ", ".join(f"{fmt_ts(x['start'])} {x.get('name') or 'Unknown'}" for x in new))
+        return pb.insert_entries(text, self.cfg.form, [(x["start"], pb.render_row(self.cfg.form, x, tag=tag))
+                                                       for x in new])
 
     def _helper_applies(self, model: str) -> bool:
         return self.cfg.form is not None and self.cfg.lite_helper and is_lite_model(model)

@@ -1573,6 +1573,75 @@ class ModelProblemTests(FakeRunTests):
         self.assertEqual((sm["done"], calls), (1, ["m", "m", "b", "d"]))
 
 
+class ExtraCallsTests(FakeRunTests):
+    """A second, separate search for long non-debate calls, put in among the debate calls in time order."""
+    FORM = {"find": "a caller argues against the host", "min_minutes": "4", "detail_on": True,
+            "detail_label": "Stance", "extra_on": True, "extra_min_minutes": "15", "extra_tag": "Non-debate"}
+    MAIN = ("Timestamps:\n\n00:00 – Intro\n\n00:12:30 – Mike – Christian – Length: ~22 minutes – Argues A\n\n"
+            "01:40:00 – Sue – Muslim – Length: ~17 minutes – Argues B\n")
+    EXTRAS = {"segments": [
+        {"start": "00:13:00", "end": "00:34:00", "name": "Mike", "summary": "same call as the debate one"},
+        {"start": "00:50:00", "end": "01:15:00", "name": "Fenrirson", "summary": "Talks about philosophy"},
+        {"start": "01:20:00", "end": "01:25:00", "name": "Shorty", "summary": "too short for an extra call"},
+    ]}
+
+    def run_with(self, answers, **kw):
+        sent = []
+
+        def fake_json(key, model, system, contents, thinking=True):
+            sent.append((model, system))
+            a = answers.pop(0)
+            if isinstance(a, Exception):
+                raise a
+            return a
+        orig = core.generate_json
+        core.generate_json = fake_json
+        self.addCleanup(lambda: setattr(core, "generate_json", orig))
+        core.generate = lambda key, model, system, transcript: self.calls.append(system) or self.MAIN
+        r = self.make("aaaaaaaaaaa", form=dict(self.FORM), backup_model="gemini-3.5-flash-lite",
+                      topic_summaries=False, **kw)
+        sm = r.run()
+        return sm, sent
+
+    def test_long_friendly_call_goes_in_time_order_with_its_tag(self):
+        sm, sent = self.run_with([json.dumps(self.EXTRAS), json.dumps(self.EXTRAS)])
+        self.assertEqual(sm["done"], 1, self.logs)
+        text = Path(sm["saved"][0]).read_text(encoding="utf-8")
+        self.assertIn("00:50:00 – Fenrirson – Non-debate – Length: ~25 minutes – Talks about philosophy", text)
+        self.assertLess(text.index("Mike"), text.index("Fenrirson"))
+        self.assertLess(text.index("Fenrirson"), text.index("Sue"))
+        self.assertEqual(text.count("Mike"), 1)  # already listed as a debate call
+        self.assertNotIn("Shorty", text)  # under the extra calls' own minimum
+        self.assertTrue(all(m == "gemini-3.5-flash-lite" for m, _ in sent))
+        self.assertIn("at least 15 minutes", sent[0][1])
+        # the main search's instructions are exactly what they were
+        self.assertNotIn("Non-debate", self.calls[0])
+        self.assertNotIn("15", self.calls[0])
+
+    def test_any_problem_keeps_the_result_as_it_is(self):
+        sm, _ = self.run_with([RuntimeError("400 INVALID_ARGUMENT something odd")])
+        self.assertEqual(sm["done"], 1)
+        self.assertEqual(Path(sm["saved"][0]).read_text(encoding="utf-8"), self.MAIN)
+
+    def test_off_means_no_extra_request(self):
+        self.FORM = dict(self.FORM, extra_on=False)
+        sm, sent = self.run_with([])
+        self.assertEqual((sm["done"], sent), (1, []))
+
+    def test_dedupe_and_insert_helpers(self):
+        import prompt_builder as pb
+        extras = [{"start": 13 * 60, "end": 30 * 60}, {"start": 3000, "end": 4500}, {"start": 6100, "end": 7000}]
+        self.assertEqual([x["start"] for x in core.new_extra_calls(extras, self.MAIN)], [3000])
+        f = pb.normalize_form(dict(self.FORM, trailing_period=True))
+        rows = [(t, f"{core.fmt_ts(t)} – X{t}") for t in (9000, 3000, 4000)]
+        out = pb.insert_entries(self.MAIN + "\n\n.\n", f, rows)
+        starts = [t for t, _ in core.result_entries(out)]
+        self.assertEqual(starts, sorted(starts))
+        self.assertTrue(out.endswith("\n\n.\n"))
+        self.assertIn("X3000", pb.insert_entries("No qualifying segments found.\n", f, rows[1:2]))
+        self.assertTrue(pb.validate_form(dict(self.FORM, extra_min_minutes="abc")))
+
+
 class PlanSplitTests(unittest.TestCase):
     def test_waiting_first_and_each_list_needs_its_model(self):
         s = {"backlog_per_day": 3}

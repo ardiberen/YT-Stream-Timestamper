@@ -22,7 +22,15 @@ DEFAULT_FORM = {
     "trailing_period": False,
     "chapters": True,  # add a 00:00 first line so YouTube makes chapters from a description
     "chapter_intro": "Intro",
+    # extra calls: a second, separate search for long conversations that aren't what "find" asks for (e.g. a
+    # friendly caller the host kept on for a long time). The main search and its instructions are unchanged.
+    "extra_on": False,
+    "extra_min_minutes": "15",
+    "extra_tag": "Non-debate",
+    "extra_find": "a caller or guest has a conversation with the host",
 }
+
+EXTRA_IGNORE = "the host and moderators while no caller or guest is on, plus intros, ads and sponsor reads"
 
 BUILTIN_PRESETS: dict[str, dict] = {
     "Debate call-in show (callers who disagree with the host)": {
@@ -94,7 +102,21 @@ def validate_form(form: dict) -> list[str]:
             errs.append("Minimum length can't be negative.")
     except ValueError:
         errs.append("Minimum length must be a number.")
+    if form.get("extra_on"):
+        try:
+            if float(str(form.get("extra_min_minutes", "")).strip() or 0) <= 0:
+                errs.append("The minimum length for extra calls must be more than 0 minutes.")
+        except ValueError:
+            errs.append("The minimum length for extra calls must be a number.")
     return errs
+
+
+def extra_form(form: dict) -> dict:
+    """The form for the extra-calls search: every long conversation, with the same name and summary columns."""
+    f = normalize_form(form)
+    f.update(find=f["extra_find"].strip() or DEFAULT_FORM["extra_find"], ignore=EXTRA_IGNORE,
+             min_minutes=str(f["extra_min_minutes"]).strip() or DEFAULT_FORM["extra_min_minutes"], detail_on=False)
+    return f
 
 
 def build_prompt(form: dict) -> str:
@@ -228,6 +250,64 @@ CHECK_PROMPT = ("You are checking a DRAFT list of segments that another assistan
                 "said in the transcript.")
 
 
+def render_row(form: dict, seg: dict, tag: str = "") -> str:
+    """One entry line. tag: a label for an extra call, in the detail column (or after the name without one)."""
+    f = normalize_form(form)
+    t = int(seg["start"])
+    row = [f"{t // 3600:02d}:{t % 3600 // 60:02d}:{t % 60:02d}"]
+    if f["name_on"]:
+        row.append(seg.get("name") or "Unknown")
+    if tag:
+        row.append(tag)
+    elif f["detail_on"] and seg.get("detail"):
+        row.append(seg["detail"])
+    if f["length_on"] and seg.get("end") is not None:
+        row.append(f"Length: ~{max(1, round((seg['end'] - seg['start']) / 60))} minutes")
+    if f["summary_on"] and seg.get("summary"):
+        row.append(seg["summary"])
+    return f" {f['separator']} ".join(x.strip() for x in row)
+
+
+def insert_entries(text: str, form: dict, rows: list[tuple[int, str]]) -> str:
+    """Put extra entry lines [(start seconds, line)] into a finished result, each in time order among the
+    existing entries, with the result's own spacing. A result with no entries gets a fresh list."""
+    import re
+
+    f = normalize_form(form)
+    ts = re.compile(r"((?:\d{1,2}:)?\d{1,2}:\d{2})(?![\d:])")
+    lines = text.rstrip("\n").splitlines()
+    entries = []
+    for i, line in enumerate(lines):
+        m = ts.match(line.strip())
+        if m:
+            p = [int(x) for x in m.group(1).split(":")]
+            while len(p) < 3:
+                p.insert(0, 0)
+            entries.append((p[0] * 3600 + p[1] * 60 + p[2], i))
+    if not rows:
+        return text
+    if not entries:  # e.g. "No qualifying segments found." from the main search
+        segs = [{"start": t, "_line": line} for t, line in rows]
+        gap = "\n\n" if f["blank_between"] else "\n"
+        body = [f"00:00 {f['separator']} {f['chapter_intro'].strip() or 'Intro'}"] if f["chapters"] else []
+        body += [x["_line"] for x in sorted(segs, key=lambda x: x["start"])]
+        header = f["header"].strip()
+        out = (header + "\n\n" if header else "") + gap.join(body) + "\n"
+        return out + ("\n\n.\n" if f["trailing_period"] else "")
+    for t, line in sorted(rows, key=lambda r: r[0]):
+        later = [i for start, i in entries if start > t]
+        if later:
+            at = min(later)
+            new, own = ([line, ""] if f["blank_between"] else [line]), at
+        else:
+            at = max(i for _s, i in entries) + 1
+            new = ["", line] if f["blank_between"] else [line]
+            own = at + len(new) - 1
+        lines[at:at] = new
+        entries = [(start, i + len(new) if i >= at else i) for start, i in entries] + [(t, own)]
+    return "\n".join(lines) + "\n"
+
+
 def render_segments(form: dict, segments: list[dict]) -> str:
     """Write tidied segments [{start, end, name, detail, summary}] (seconds) in the format chosen on the Prompt
     page, the same layout build_prompt() asks the AI for."""
@@ -240,17 +320,7 @@ def render_segments(form: dict, segments: list[dict]) -> str:
     if f["chapters"]:
         entries.append(f"00:00{sep}{f['chapter_intro'].strip() or 'Intro'}")
     for seg in segments:
-        t = int(seg["start"])
-        row = [f"{t // 3600:02d}:{t % 3600 // 60:02d}:{t % 60:02d}"]
-        if f["name_on"]:
-            row.append(seg.get("name") or "Unknown")
-        if f["detail_on"] and seg.get("detail"):
-            row.append(seg["detail"])
-        if f["length_on"] and seg.get("end") is not None:
-            row.append(f"Length: ~{max(1, round((seg['end'] - seg['start']) / 60))} minutes")
-        if f["summary_on"] and seg.get("summary"):
-            row.append(seg["summary"])
-        entries.append(sep.join(x.strip() for x in row))
+        entries.append(render_row(f, seg))
     out = ""
     header = f["header"].strip()
     if header:
