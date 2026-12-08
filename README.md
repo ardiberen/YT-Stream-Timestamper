@@ -71,17 +71,17 @@ How the transcribing works (Whisper, via faster-whisper):
 - Downloading audio is a bigger request to YouTube than reading captions, so for big batches captions are still the gentler choice when they're ready.
 - Already made a transcript with another Whisper tool? Add its `.srt`, `.vtt`, `.json` or `.tsv` file with **Add caption files…**.
 
-## Use Claude instead of Gemini (copy and paste, free)
+## Use any AI chat instead of Gemini (copy and paste, free)
 
-If Gemini's free key keeps answering "busy", you can have Claude make the timestamps instead, in your own Claude chat (a free or Pro account). The app doesn't connect to Claude: you copy and paste.
+If Gemini's free key keeps answering "busy", you can have an AI chat you already use make the timestamps instead: Claude, ChatGPT, the Gemini website or any other. The app doesn't connect to the chat: you copy and paste.
 
-1. **Settings → AI → Find timestamps with:** choose **Claude (copy and paste, free)**. No Gemini key is needed.
-2. Run as usual: links, caption files or **Transcribe a recording…**. Instead of asking Gemini, the app saves each stream's transcript together with your prompt from the Prompt page as one text (`<name>.for-claude.txt` in the output folder).
-3. On the **Results** page, streams waiting for Claude are listed at the top. Pick one and click **1. Copy for Claude**.
-4. Open claude.ai (the **Open claude.ai** button), start a new chat, paste (Ctrl+V) and send. A long stream is pasted as an attachment; that's fine.
-5. When Claude has answered, click the Copy button under its answer, then **2. Paste Claude's answer** in the app. It's saved as that stream's result, with clickable times and the clip list, just like a Gemini result. A line of chat around the list ("Here are the timestamps:") is removed.
+1. **Settings → AI → Find timestamps with:** choose **AI chat (copy and paste, free)**. No Gemini key is needed. **AI chat site** sets which page the **Open AI chat** button opens (claude.ai by default; e.g. `https://chatgpt.com` or `https://gemini.google.com`).
+2. Run as usual: links, caption files or **Transcribe a recording…**. Instead of asking Gemini, the app saves each stream's transcript together with your prompt from the Prompt page as one text (`<name>.for-ai-chat.txt` in the output folder).
+3. On the **Results** page, streams waiting for the chat's answer are listed at the top. Pick one and click **1. Copy for AI chat**.
+4. Click **Open AI chat**, start a new chat, paste (Ctrl+V) and send. A long stream may be pasted as an attachment; that's fine.
+5. When the chat has answered, copy its answer (most chats have a Copy button under it), then click **2. Paste the answer** in the app. It's saved as that stream's result, with clickable times and the clip list, just like a Gemini result. A line of chat around the list ("Here are the timestamps:") is removed.
 
-Tips: use a new chat for each stream. A long stream is a big message, so you may only get a few in a row before Claude asks you to wait. If Claude says a stream is too long, raise **Settings → AI requests → Merge captions into** (e.g. 30 seconds) and run it again.
+Tips: use a new chat for each stream. A long stream is a big message: some free chats won't take one that long, and you may only get a few in a row before a chat asks you to wait. If a chat says a stream is too long, raise **Settings → AI requests → Merge captions into** (e.g. 30 seconds) and run it again.
 
 ## Account safety
 

@@ -44,16 +44,17 @@ THEN_TS_TEXT = "Also find the timestamps right after transcribing (untick for tr
 PROBLEM_CHOICES = {"ask": "Ask me each time", "backup": "Switch to the backup model", "wait": "Wait and try later",
                    "cancel": "Cancel the run"}
 # how the timestamps are found (settings["ai_mode"])
-AI_MODES = {core.AI_MODE_GEMINI: "Gemini (automatic)", core.AI_MODE_BY_HAND: "Claude (copy and paste, free)"}
-CLAUDE_STEPS = (
-    "Ready for Claude: this stream's transcript and your prompt, as one text.\n\n"
-    "1. Click 'Copy for Claude' above.\n"
-    "2. Open claude.ai, start a new chat, paste (Ctrl+V) and send. A long stream is pasted as an attachment; "
-    "that's fine.\n"
-    "3. When Claude has answered, click the Copy button under its answer.\n"
-    "4. Click 'Paste Claude's answer' above. The answer is saved as this stream's result, with clickable times.\n\n"
-    "Tips: use a new chat for each stream. A very long stream uses a big share of your Claude usage, so you may "
-    "only get a few in a row before Claude asks you to wait.\n")
+AI_MODES = {core.AI_MODE_GEMINI: "Gemini (automatic)", core.AI_MODE_BY_HAND: "AI chat (copy and paste, free)"}
+CHAT_STEPS = (
+    "Ready for the AI chat: this stream's transcript and your prompt, as one text. It works in any AI chat "
+    "(Claude, ChatGPT, Gemini...).\n\n"
+    "1. Click 'Copy for AI chat' above.\n"
+    "2. Click 'Open AI chat' (Settings → AI → AI chat site picks which), start a new chat, paste (Ctrl+V) and send. "
+    "A long stream may be pasted as an attachment; that's fine.\n"
+    "3. When the chat has answered, copy its answer (most chats have a Copy button under it).\n"
+    "4. Click 'Paste the answer' above. It's saved as this stream's result, with clickable times.\n\n"
+    "Tips: use a new chat for each stream. A very long stream uses a big share of a chat's free or paid usage, so "
+    "you may only get a few in a row before it asks you to wait.\n")
 AUTO_TICK_MS = 60_000  # how often the Queue page looks for work while the app is open
 PAGE_TEXT = {
     "run": ("Run", "Paste stream links (or add caption files) and press Start."),
@@ -149,6 +150,7 @@ class App(ctk.CTk):
         self.v_backlog_model = sv(value=s.get("backlog_model") or "gemini-3.5-flash-lite")
         self.v_ai_mode = sv(value=AI_MODES.get(s.get("ai_mode") or core.AI_MODE_GEMINI,
                                                AI_MODES[core.AI_MODE_GEMINI]))
+        self.v_chat_url = sv(value=s.get("chat_url") or core.DEFAULT_CHAT_URL)
         self.v_whisper = sv(value=s.get("whisper_model") or transcribe.DEFAULT_MODEL)
         self.v_then_ts = bv(value=bool(s.get("transcribe_then_timestamps", True)))
         self.v_skip = bv(value=s["skip_existing"])
@@ -824,12 +826,11 @@ class App(ctk.CTk):
         self._result_bar = vb
         pb_ = ctk.CTkFrame(vo, fg_color="transparent")
         pb_.grid(row=1, column=0, sticky="ew", padx=20)
-        self.btn_copy_pkg = ui.button(pb_, "1.  Copy for Claude", self.copy_package, width=170)
+        self.btn_copy_pkg = ui.button(pb_, "1.  Copy for AI chat", self.copy_package, width=170)
         self.btn_copy_pkg.pack(side="left")
-        self.btn_paste_answer = ui.button(pb_, "2.  Paste Claude's answer", self.paste_answer, width=210)
+        self.btn_paste_answer = ui.button(pb_, "2.  Paste the answer", self.paste_answer, width=190)
         self.btn_paste_answer.pack(side="left", padx=10)
-        ui.button(pb_, "Open claude.ai", lambda: ui.open_url("https://claude.ai/new"), kind="secondary").pack(
-            side="left")
+        ui.button(pb_, "Open AI chat", self.open_chat, kind="secondary").pack(side="left")
         ui.button(pb_, "Delete", self.delete_package, kind="ghost", width=70).pack(side="right")
         self._package_bar = pb_
         pb_.grid_remove()
@@ -875,10 +876,13 @@ class App(ctk.CTk):
         i = add_card("AI")
         r = srow(i, 0, "Find timestamps with", ctk.CTkOptionMenu(i, values=list(AI_MODES.values()),
                                                                   variable=self.v_ai_mode, width=260, height=34),
-                 "Gemini: the app asks Gemini with your key and saves the result on its own. Claude: the app "
+                 "Gemini: the app asks Gemini with your key and saves the result on its own. AI chat: the app "
                  "saves each stream's transcript and your prompt as one text instead; on the Results page you copy "
-                 "it into a Claude chat (a free or Pro account), then paste Claude's answer back. No Gemini key or "
+                 "it into any AI chat (Claude, ChatGPT, Gemini...), then paste its answer back. No Gemini key or "
                  "requests needed.")
+        r = srow(i, r, "AI chat site", ctk.CTkEntry(i, textvariable=self.v_chat_url, width=260, height=34),
+                 "The page the 'Open AI chat' button opens, e.g. https://claude.ai/new, https://chatgpt.com or "
+                 "https://gemini.google.com. Only for 'AI chat (copy and paste)'.")
         kf = ctk.CTkFrame(i, fg_color="transparent")
         kf.grid_columnconfigure(0, weight=1)
         self.key_entry = ctk.CTkEntry(kf, textvariable=self.v_key, show="•", height=36, font=ui.font(14))
@@ -1316,6 +1320,8 @@ class App(ctk.CTk):
             return None
         s["api_key"] = self.v_key.get().strip()
         s["model"] = self.v_model.get().strip()
+        url = self.v_chat_url.get().strip()
+        s["chat_url"] = url if url.lower().startswith(("https://", "http://")) else core.DEFAULT_CHAT_URL
         s["ai_mode"] = next((k for k, v in AI_MODES.items() if v == self.v_ai_mode.get()), core.AI_MODE_GEMINI)
         s["model_problem_choice"] = next((k for k, v in PROBLEM_CHOICES.items() if v == self.v_problem.get()),
                                          "ask")
@@ -1581,7 +1587,7 @@ class App(ctk.CTk):
         for idx, (_mtime, path) in enumerate(packages):
             title = core.package_title(path)
             short = title if len(title) <= 38 else title[:36] + "…"
-            b = ctk.CTkButton(self.results_list, text=f"{short}\nWaiting for Claude's answer", anchor="w",
+            b = ctk.CTkButton(self.results_list, text=f"{short}\nWaiting for the AI chat's answer", anchor="w",
                               height=54, corner_radius=8, fg_color="transparent", hover_color=ui.NAV_HOVER,
                               text_color=ui.WARN, font=ui.font(13), command=lambda p=path: self.select_result(p))
             b.grid(row=idx, column=0, sticky="ew", pady=2)
@@ -1628,9 +1634,9 @@ class App(ctk.CTk):
                 size = 0
             note = f"\nThis text is about {size:,} tokens long." if size else ""
             if size > core.PACKAGE_LONG_TOKENS:
-                note += (" That may be more than Claude takes in one message. If Claude says it's too long, raise "
+                note += (" That may be more than the AI chat takes in one message. If it says it's too long, raise "
                          "Settings → AI requests → Merge captions into (e.g. 30 seconds) and run the stream again.")
-            self._show_result_text(CLAUDE_STEPS + note, core.package_title(path))
+            self._show_result_text(CHAT_STEPS + note, core.package_title(path))
             return
         try:
             with open(path, encoding="utf-8", errors="replace") as fh:
@@ -1721,7 +1727,7 @@ class App(ctk.CTk):
         if self._selected_result:
             ui.show_in_folder(self._selected_result)
 
-    # ---- Claude by hand: copy the text out, paste the answer back
+    # ---- AI chat by hand: copy the text out, paste the answer back
     def _selected_package(self) -> str:
         p = self._selected_result
         return p if p.lower().endswith(core.PACKAGE_SUFFIX) and os.path.isfile(p) else ""
@@ -1733,14 +1739,18 @@ class App(ctk.CTk):
         try:
             text = Path(path).read_text(encoding="utf-8", errors="replace")
         except OSError as e:
-            messagebox.showerror(APP_NAME, f"Couldn't read the text for Claude: {e}")
+            messagebox.showerror(APP_NAME, f"Couldn't read the text for the AI chat: {e}")
             return
         if not ui.write_clipboard(self, text):
             messagebox.showwarning(APP_NAME, "Windows didn't let the app use the clipboard just now (another program "
                                              "may be using it). Try again in a moment.")
             return
         self.btn_copy_pkg.configure(text="Copied ✓")
-        self.after(1500, lambda: self.btn_copy_pkg.configure(text="1.  Copy for Claude"))
+        self.after(1500, lambda: self.btn_copy_pkg.configure(text="1.  Copy for AI chat"))
+
+    def open_chat(self):
+        url = self.v_chat_url.get().strip()
+        ui.open_url(url if url.lower().startswith(("https://", "http://")) else core.DEFAULT_CHAT_URL)
 
     def paste_answer(self):
         path = self._selected_package()
@@ -1755,7 +1765,7 @@ class App(ctk.CTk):
         except OSError as e:
             messagebox.showerror(APP_NAME, f"Couldn't save the result: {e}")
             return
-        self._append_log(f"Saved Claude's answer: {out.name}", "ok")
+        self._append_log(f"Saved the AI chat's answer: {out.name}", "ok")
         self._pending_select = str(out)
         self.refresh_results()
         if warnings:
@@ -1763,8 +1773,9 @@ class App(ctk.CTk):
 
     def delete_package(self):
         path = self._selected_package()
-        if not path or not messagebox.askyesno(APP_NAME, f"Delete the text for Claude for '{core.package_title(path)}'?"
-                                                         "\n\nRun the stream again to make a new one."):
+        if not path or not messagebox.askyesno(
+                APP_NAME, f"Delete the text for the AI chat for '{core.package_title(path)}'?\n\nRun the stream "
+                          "again to make a new one."):
             return
         try:
             os.remove(path)
@@ -1851,10 +1862,10 @@ class App(ctk.CTk):
                              ", then finding the timestamps") + ". Each transcript is saved in the Transcripts "
                              "folder as soon as it's done.", "info")
         if by_hand and not transcribe_only:
-            self._append_log("Claude (copy and paste): each stream's transcript and prompt are saved as one text to "
-                             "paste into Claude. No Gemini requests are sent. Settings → AI changes this.", "info")
+            self._append_log("AI chat (copy and paste): each stream's transcript and prompt are saved as one text to "
+                             "paste into an AI chat. No Gemini requests are sent. Settings → AI changes this.", "info")
         if auto:
-            using = "for Claude" if by_hand else f"using {cfg.model}"
+            using = "for the AI chat" if by_hand else f"using {cfg.model}"
             self._append_log(f"Automatic run from the Queue page: {len(auto_ids)} stream(s), {using}.", "info")
         self.progress.set(0)
         self.btn_start.configure(state="disabled")
@@ -2100,7 +2111,7 @@ class App(ctk.CTk):
         auto, self._auto_run = self._auto_run, False
         only, self._transcribe_only_run = self._transcribe_only_run, False
         n_pkg = len(sm.get("packages") or [])
-        what = "transcribed" if only else ("ready for Claude" if n_pkg and not sm.get("saved") else "saved")
+        what = "transcribed" if only else ("ready for the AI chat" if n_pkg and not sm.get("saved") else "saved")
         text = f"Finished: {sm['done']} {what}, {sm['skipped']} skipped, " \
                f"{sm['failed']} failed"
         if sm.get("waiting"):
@@ -2128,7 +2139,7 @@ class App(ctk.CTk):
         if n_pkg:
             self._pending_select = sm["packages"][0]
             self.btn_view.configure(fg_color=ui.ACCENT, hover_color=ui.ACCENT_HOVER, text_color="#ffffff",
-                                    text=f"Paste into Claude ({n_pkg})")
+                                    text=f"Paste into AI chat ({n_pkg})")
         if sm.get("capped"):
             self._append_log(f"{sm['capped']} video(s) were left for a later run (Settings → Videos per run).",
                              "warn")
@@ -2152,8 +2163,8 @@ class App(ctk.CTk):
                              "the waiting list. They run on their own later while the app is open.", "warn",
                              "Open Queue page", lambda: self.show_page("queue"))
         elif n_pkg and not auto:
-            self.show_banner(f"{n_pkg} stream{'s are' if n_pkg != 1 else ' is'} ready for Claude. On the Results "
-                             "page, copy each one into a Claude chat, then paste Claude's answer back.", "info",
+            self.show_banner(f"{n_pkg} stream{'s are' if n_pkg != 1 else ' is'} ready for the AI chat. On the "
+                             "Results page, copy each one into the chat, then paste its answer back.", "info",
                              "Open Results", lambda: self.show_page("results"))
         elif sm.get("needs_file"):
             n = len(sm["needs_file"])

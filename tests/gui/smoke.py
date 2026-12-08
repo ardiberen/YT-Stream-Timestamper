@@ -350,7 +350,7 @@ check(worklist.backlog(a.s)[0]["done"] == 1, "the backlog counts it as done")
 a.s["backlog"] = []
 core.generate = _gen
 
-print("7i. Claude by hand: copy the text out, paste the answer back")
+print("7i. AI chat by hand: copy the text out, paste the answer back")
 import ui_common
 clip = {"text": ""}
 ui_common.write_clipboard = lambda w, t: clip.update(text=t) or True
@@ -363,21 +363,21 @@ a.urls_box.buf = "hhhhhhhhhhh"
 a.v_skip.set(True)
 a.start()
 pump(lambda: a.btn_start.kw.get("state") == "normal", timeout=10)
-check(a.s["ai_mode"] == "claude" and not sent, "no Gemini request and no key needed")
-check("ready for Claude" in a.status_lbl.kw["text"], "status says ready for Claude: " + a.status_lbl.kw["text"])
-check("Paste into Claude (1)" in a.btn_view.kw["text"], "View results button points to it")
-check(a.banner.gridded and "ready for Claude" in a.banner_lbl.kw["text"], "banner explains the next step")
+check(a.s["ai_mode"] == "chat" and not sent, "no Gemini request and no key needed")
+check("ready for the AI chat" in a.status_lbl.kw["text"], "status says ready for the AI chat: " + a.status_lbl.kw["text"])
+check("Paste into AI chat (1)" in a.btn_view.kw["text"], "View results button points to it")
+check(a.banner.gridded and "ready for the AI chat" in a.banner_lbl.kw["text"], "banner explains the next step")
 a.show_page("results")
 pkg = a._selected_result
-check(pkg.endswith("[hhhhhhhhhhh]" + core.PACKAGE_SUFFIX), "the text for Claude is listed and selected: " + pkg)
+check(pkg.endswith("[hhhhhhhhhhh]" + core.PACKAGE_SUFFIX), "the text for the AI chat is listed and selected: " + pkg)
 check(a._package_bar.gridded and not a._result_bar.gridded, "Copy / Paste buttons shown instead of the result ones")
 a.copy_package()
-check("<<<TRANSCRIPT" in clip["text"] and "hello" in clip["text"], "Copy for Claude puts prompt + transcript on "
+check("<<<TRANSCRIPT" in clip["text"] and "hello" in clip["text"], "Copy for AI chat puts prompt + transcript on "
       "the clipboard")
 messagebox.CALLS.clear()
-a.paste_answer()  # still the text for Claude on the clipboard
-check(messagebox.CALLS and "Copy button" in messagebox.CALLS[-1][1] and os.path.exists(pkg),
-      "pasting before copying Claude's answer explains what to do")
+a.paste_answer()  # still the text for the AI chat on the clipboard
+check(messagebox.CALLS and "copy the answer first" in messagebox.CALLS[-1][1] and os.path.exists(pkg),
+      "pasting before copying the chat's answer explains what to do")
 clip["text"] = "Here you go:\n\nTimestamps:\n\n00:00:05 – Caller – Christian – Length: ~5 minutes\n"
 a.paste_answer()
 res = a._selected_result
@@ -385,6 +385,13 @@ check(res.endswith("[hhhhhhhhhhh].txt") and not os.path.exists(pkg), "the answer
 check(a._result_bar.gridded and not a._package_bar.gridded, "the normal result buttons are back")
 check(a.view_box.tags.get("ts_link"), "its times are clickable")
 check(Path(res).read_text(encoding="utf-8").startswith("Timestamps:"), "chat before the list was removed")
+opened.clear()
+a.v_chat_url.set("https://chatgpt.com")
+a.open_chat()
+a.v_chat_url.set("not a link")
+a.open_chat()
+check(opened == ["https://chatgpt.com", core.DEFAULT_CHAT_URL], "Open AI chat opens the chosen site (or the default "
+      "for a bad link): %r" % opened)
 a.v_ai_mode.set(appmod.AI_MODES[core.AI_MODE_GEMINI])
 a.v_key.set("GOODKEY")
 core.generate = _gen

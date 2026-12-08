@@ -73,7 +73,8 @@ DEFAULTS = {
     "api_key": "",  # plain text in memory only; saved to disk encrypted as api_key_enc when possible
     "api_key_enc": "",
     "model": "gemini-4-hydrogen",
-    "ai_mode": "gemini",  # how timestamps are found: "gemini" (automatic) or "claude" (copy and paste by hand)
+    "ai_mode": "gemini",  # how timestamps are found: "gemini" (automatic) or "chat" (copy and paste into any AI chat)
+    "chat_url": "https://claude.ai/new",  # the page the "Open AI chat" button opens
     "output_dir": "",  # filled in by load()
     "min_stream_minutes": 40,
     "min_segment_minutes": 4,

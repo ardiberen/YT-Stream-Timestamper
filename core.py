@@ -128,7 +128,7 @@ class RunConfig:
     use_whisper: bool = False  # links: download the audio and transcribe it here instead of YouTube's captions
     transcribe_only: bool = False  # with use_whisper: stop at the transcript (no Gemini, nothing else needed)
     whisper_model: str = "base"
-    by_hand: bool = False  # "copy and paste into Claude": no Gemini; save the text to paste into a chatbot instead
+    by_hand: bool = False  # "AI chat (copy and paste)": no Gemini; save the text to paste into any AI chat instead
 
     @classmethod
     def from_settings(cls, s: dict) -> "RunConfig":
@@ -600,7 +600,7 @@ RESULT_SUFFIX_RE = re.compile(r"\s*\[[0-9A-Za-z_-]{11}\]\.txt$")
 
 
 def list_results(output_dir: str, limit: int = 300) -> list[tuple[float, str]]:
-    """(mtime, path) of saved result files, newest first. Raw transcripts and texts for Claude are left out."""
+    """(mtime, path) of saved result files, newest first. Raw transcripts and texts for the AI chat are left out."""
     out = []
     try:
         for e in os.scandir(output_dir):
@@ -620,11 +620,13 @@ def result_title(path: str) -> str:
     return t[:-4] if t.lower().endswith(".txt") else t
 
 
-# ---- "copy and paste into Claude": the text to paste into a chatbot by hand, and reading its answer back
+# ---- "AI chat (copy and paste)": the text to paste into any AI chat (Claude, ChatGPT, Gemini...) by hand, and
+# reading its answer back
 
-AI_MODE_GEMINI, AI_MODE_BY_HAND = "gemini", "claude"
-PACKAGE_SUFFIX = ".for-claude.txt"
-PACKAGE_LONG_TOKENS = 150_000  # roughly where one chat message gets too long for Claude (about 4 characters a token)
+AI_MODE_GEMINI, AI_MODE_BY_HAND = "gemini", "chat"
+PACKAGE_SUFFIX = ".for-ai-chat.txt"
+DEFAULT_CHAT_URL = "https://claude.ai/new"
+PACKAGE_LONG_TOKENS = 150_000  # roughly where one message gets too long for many AI chats (about 4 characters a token)
 _PACKAGE_LENGTH_RE = re.compile(r"^Stream length: (\d+):(\d\d):(\d\d)\s*$", re.M)
 TOPIC_SUMMARY_RULE = ("One-line summaries: name only the main topics or claims of the conversation, in about 3 to 10 "
                       "words. Leave out the person's name, their stance or religion, the hosts, and words like "
@@ -635,7 +637,7 @@ TOPIC_SUMMARY_RULE = ("One-line summaries: name only the main topics or claims o
 def build_package(system: str, transcript: str, title: str = "", duration: Optional[float] = None,
                   topic_rule: bool = False) -> str:
     """Everything a chatbot needs to make the timestamps, as one text to paste: the transcript first, then the
-    same instructions Gemini gets (long material first and the question last is how Claude reads best)."""
+    same instructions Gemini gets (long material first and the question last is how chat models read best)."""
     head = []
     if title:
         head.append(f"Stream: {title}")
@@ -665,7 +667,7 @@ def package_tokens(text: str) -> int:
 
 
 def list_packages(output_dir: str) -> list[tuple[float, str]]:
-    """(mtime, path) of texts waiting to be pasted into Claude, newest first."""
+    """(mtime, path) of texts waiting to be pasted into an AI chat, newest first."""
     out = []
     try:
         for e in os.scandir(output_dir):
@@ -728,11 +730,12 @@ def save_pasted_answer(package_path: str, answer: str, header: str = "") -> tupl
     remove the package. -> (result path, warnings to check before posting). Raises ValueError for an answer that
     isn't one."""
     if looks_like_package(answer):
-        raise ValueError("The clipboard still holds the text for Claude, not Claude's answer. In Claude, click the "
-                         "Copy button under its answer first.")
+        raise ValueError("The clipboard still holds the text for the AI chat, not its answer. In the chat, copy the "
+                         "answer first (most chats have a Copy button under it).")
     text = clean_pasted_answer(answer, header)
     if not text.strip():
-        raise ValueError("The clipboard is empty. In Claude, click the Copy button under its answer first.")
+        raise ValueError("The clipboard is empty. In the AI chat, copy its answer first (most chats have a Copy "
+                         "button under it).")
     pkg = Path(package_path)
     try:
         duration = package_duration(pkg.read_text(encoding="utf-8", errors="replace"))
@@ -1296,7 +1299,7 @@ class Runner:
         self.needs_file: list[str] = []  # videos that can't be read logged out (age-restricted etc.)
         self.waiting: list[tuple[str, str]] = []  # (video id, title): still live or no captions yet
         self.transcribed: list[str] = []  # transcripts made in a transcribe-only run
-        self.packages: list[str] = []  # texts for Claude saved in a "copy and paste into Claude" run
+        self.packages: list[str] = []  # texts saved for the AI chat in a copy-and-paste run
         self._deno = find_deno()
         self._model = cfg.model  # can change during the run when a model is busy or out of today's requests
         self._out: set = set()  # models that ran out of today's requests during this run
@@ -1488,7 +1491,7 @@ class Runner:
         return "done"
 
     def _save_package(self, transcript: str, title: str, out_path: Path, duration: Optional[float]) -> str:
-        """By hand: save the prompt and transcript as one text to paste into Claude (no Gemini request)."""
+        """By hand: save the prompt and transcript as one text to paste into an AI chat (no Gemini request)."""
         c = self.cfg
         f = c.form
         topic_rule = bool(f is not None and c.topic_summaries and f.get("summary_on", True))
@@ -1497,10 +1500,10 @@ class Runner:
         path = out_path.with_name(out_path.stem + PACKAGE_SUFFIX)
         path.write_text(text, encoding="utf-8")
         self.packages.append(str(path))
-        self.log(f"Ready for Claude: {path.name} (about {package_tokens(text):,} tokens). Open the Results page to "
-                 "copy it.", "ok")
+        self.log(f"Ready for the AI chat: {path.name} (about {package_tokens(text):,} tokens). Open the Results "
+                 "page to copy it.", "ok")
         if package_tokens(text) > PACKAGE_LONG_TOKENS:
-            self.log("This one is very long and may be more than Claude takes in one message. If Claude says it's "
+            self.log("This one is very long and may be more than the AI chat takes in one message. If it says it's "
                      "too long, raise Settings → AI requests → Merge captions into (e.g. 30 seconds) and run it again.",
                      "warn")
         return "done"

@@ -1634,8 +1634,8 @@ RESULT = ("Timestamps:\n\n00:00 – Intro\n\n"
           "act-and-potency arguments for God.\n\n.\n")
 
 
-class ClaudeByHandTests(unittest.TestCase):
-    """"Copy and paste into Claude": the text to paste, and reading Claude's answer back."""
+class AiChatByHandTests(unittest.TestCase):
+    """"AI chat (copy and paste)": the text to paste, and reading the chat's answer back."""
 
     def test_package_layout(self):
         text = core.build_package("Find calls over {min_minutes}", "[00:00:05] hello", "My stream", 3723,
@@ -1668,9 +1668,9 @@ class ClaudeByHandTests(unittest.TestCase):
             pkg = Path(d, "My stream [aaaaaaaaaaa]" + core.PACKAGE_SUFFIX)
             pkg.write_text(core.build_package("p", "[00:00:05] hi", "My stream", 600), encoding="utf-8")
             self.assertEqual([p for _, p in core.list_packages(d)], [str(pkg)])
-            self.assertEqual(core.list_results(d), [])  # a text for Claude isn't a result
+            self.assertEqual(core.list_results(d), [])  # a text for the AI chat isn't a result
             self.assertEqual(core.package_title(str(pkg)), "My stream")
-            with self.assertRaises(ValueError):  # forgot to copy Claude's answer
+            with self.assertRaises(ValueError):  # forgot to copy the chat's answer
                 core.save_pasted_answer(str(pkg), pkg.read_text(encoding="utf-8"))
             with self.assertRaises(ValueError):
                 core.save_pasted_answer(str(pkg), "  ")
@@ -1683,7 +1683,7 @@ class ClaudeByHandTests(unittest.TestCase):
 
     def test_setting(self):
         self.assertFalse(core.RunConfig.from_settings({}).by_hand)
-        self.assertTrue(core.RunConfig.from_settings({"ai_mode": "claude"}).by_hand)
+        self.assertTrue(core.RunConfig.from_settings({"ai_mode": "chat"}).by_hand)
 
 
 class TopicSummaryTests(unittest.TestCase):
@@ -1750,8 +1750,8 @@ class LitePartsRunTests(LiteHelperRunTests):
         self.assertTrue(any("5 overlapping parts" in m for _, m in self.logs), self.logs)
 
 
-class ClaudeByHandRunTests(FakeRunTests):
-    def test_run_saves_text_for_claude_without_gemini(self):
+class AiChatByHandRunTests(FakeRunTests):
+    def test_run_saves_text_for_the_chat_without_gemini(self):
         r = self.make("aaaaaaaaaaa\nbbbbbbbbbbb", by_hand=True)
         r.cfg.api_key = r.cfg.model = ""  # no Gemini key needed
         sm = r.run()
