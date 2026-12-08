@@ -397,6 +397,8 @@ class LiveLinkTests(unittest.TestCase):
         self.assertTrue(Path(self.out, "Live Debate [aaaaaaaaaaa].txt").exists())
         self.assertIn("[00:00:00] words at 0", self.sent[0])
         self.assertTrue(any("records it from the start" in m for m in logs))
+        # under an hour of stream: no progress line per piece in the log (the status line shows those)
+        self.assertFalse(any("live: transcribed up to" in m for m in logs), logs)
 
     def test_stream_that_cant_be_recorded_waits(self):
         def refuse(vid, url, folder, rec, finished):

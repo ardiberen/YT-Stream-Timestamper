@@ -1729,10 +1729,19 @@ class Runner:
         worker.start()
         reader = transcribe.GrowingFile(lambda: list(rec["paths"]), finished, self.stop)
 
+        shown = {"hour": 0, "caught_up": False}
+
         def progress(done):
             how = "keeping up with the live stream" if reader.waiting else "catching up"
             self.status(f"Live: transcribed {fmt_ts(int(done))} of {title[:40]} ({how})")
-            self.log(f"  live: transcribed up to {fmt_ts(int(done))} ({how}).")
+            # the log gets a line per hour of stream, and one when it has caught up (the status line has the rest)
+            if reader.waiting and not shown["caught_up"]:
+                shown["caught_up"] = True
+                self.log(f"  live: caught up with the stream at {fmt_ts(int(done))}. From now on each new 10 "
+                         "minutes is transcribed as it comes in.")
+            elif int(done // 3600) > shown["hour"]:
+                self.log(f"  live: transcribed up to {fmt_ts(int(done))} ({how}).")
+            shown["hour"] = max(shown["hour"], int(done // 3600))
 
         self.status(f"Live: recording {title[:40]} from the start…")
         try:
