@@ -128,6 +128,7 @@ class RunConfig:
     use_whisper: bool = False  # links: download the audio and transcribe it here instead of YouTube's captions
     transcribe_only: bool = False  # with use_whisper: stop at the transcript (no Gemini, nothing else needed)
     whisper_model: str = "base"
+    by_hand: bool = False  # "copy and paste into Claude": no Gemini; save the text to paste into a chatbot instead
 
     @classmethod
     def from_settings(cls, s: dict) -> "RunConfig":
@@ -155,6 +156,7 @@ class RunConfig:
             else None,
             lite_helper=bool(s.get("lite_helper", True)),
             topic_summaries=bool(s.get("topic_summaries", True)),
+            by_hand=s.get("ai_mode") == AI_MODE_BY_HAND,
         )
 
 
@@ -598,12 +600,13 @@ RESULT_SUFFIX_RE = re.compile(r"\s*\[[0-9A-Za-z_-]{11}\]\.txt$")
 
 
 def list_results(output_dir: str, limit: int = 300) -> list[tuple[float, str]]:
-    """(mtime, path) of saved result files, newest first. Raw transcripts are left out."""
+    """(mtime, path) of saved result files, newest first. Raw transcripts and texts for Claude are left out."""
     out = []
     try:
         for e in os.scandir(output_dir):
             n = e.name
-            if e.is_file() and n.lower().endswith(".txt") and not n.lower().endswith(".transcript.txt"):
+            low = n.lower()
+            if e.is_file() and low.endswith(".txt") and not low.endswith((".transcript.txt", PACKAGE_SUFFIX)):
                 out.append((e.stat().st_mtime, e.path))
     except OSError:
         return []
@@ -615,6 +618,134 @@ def result_title(path: str) -> str:
     name = os.path.basename(path)
     t = RESULT_SUFFIX_RE.sub("", name)
     return t[:-4] if t.lower().endswith(".txt") else t
+
+
+# ---- "copy and paste into Claude": the text to paste into a chatbot by hand, and reading its answer back
+
+AI_MODE_GEMINI, AI_MODE_BY_HAND = "gemini", "claude"
+PACKAGE_SUFFIX = ".for-claude.txt"
+PACKAGE_LONG_TOKENS = 150_000  # roughly where one chat message gets too long for Claude (about 4 characters a token)
+_PACKAGE_LENGTH_RE = re.compile(r"^Stream length: (\d+):(\d\d):(\d\d)\s*$", re.M)
+TOPIC_SUMMARY_RULE = ("One-line summaries: name only the main topics or claims of the conversation, in about 3 to 10 "
+                      "words. Leave out the person's name, their stance or religion, the hosts, and words like "
+                      "caller, calls in, discusses, debates, argues, talks or challenges. Start with a capital letter "
+                      "and don't end with a period.")
+
+
+def build_package(system: str, transcript: str, title: str = "", duration: Optional[float] = None,
+                  topic_rule: bool = False) -> str:
+    """Everything a chatbot needs to make the timestamps, as one text to paste: the transcript first, then the
+    same instructions Gemini gets (long material first and the question last is how Claude reads best)."""
+    head = []
+    if title:
+        head.append(f"Stream: {title}")
+    if duration:
+        head.append(f"Stream length: {fmt_ts(int(duration))}")
+    parts = ["\n".join(head)] if head else []
+    parts += [
+        "Below is the full transcript of a YouTube stream, followed by instructions for what to make from it.",
+        "<<<TRANSCRIPT\n" + transcript.strip() + "\nTRANSCRIPT>>>",
+        "INSTRUCTIONS\n\n" + system.strip(),
+    ]
+    if topic_rule:
+        parts.append(TOPIC_SUMMARY_RULE)
+    parts.append("Read the whole transcript before answering: segments in the middle of a long stream matter as "
+                 "much as those near the start and end. Answer with only the formatted list, as plain text (no "
+                 "code block, no introduction and no notes after it).")
+    return "\n\n".join(parts) + "\n"
+
+
+def package_duration(text: str) -> Optional[int]:
+    m = _PACKAGE_LENGTH_RE.search((text or "")[:2000])
+    return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3)) if m else None
+
+
+def package_tokens(text: str) -> int:
+    return len(text or "") // 4
+
+
+def list_packages(output_dir: str) -> list[tuple[float, str]]:
+    """(mtime, path) of texts waiting to be pasted into Claude, newest first."""
+    out = []
+    try:
+        for e in os.scandir(output_dir):
+            if e.is_file() and e.name.lower().endswith(PACKAGE_SUFFIX):
+                out.append((e.stat().st_mtime, e.path))
+    except OSError:
+        return []
+    out.sort(reverse=True)
+    return out
+
+
+def package_title(path: str) -> str:
+    name = os.path.basename(path)
+    if name.lower().endswith(PACKAGE_SUFFIX):
+        name = name[:-len(PACKAGE_SUFFIX)] + ".txt"
+    return result_title(os.path.join(os.path.dirname(path), name))
+
+
+_FENCE_RE = re.compile(r"^\s*```[\w-]*\s*$")
+
+
+def _is_entry(line: str) -> bool:
+    return bool(RESULT_TS_RE.match(line.strip().lstrip("*-•# ").strip()))
+
+
+def looks_like_package(text: str) -> bool:
+    return "<<<TRANSCRIPT" in (text or "")
+
+
+def clean_pasted_answer(text: str, header: str = "") -> str:
+    """A chatbot's answer as copied from the chat -> the result text. Removes a code block around the list and a
+    short line of chat before or after it ("Here are the timestamps:"); the list itself is kept as it is."""
+    lines = (text or "").replace("\r\n", "\n").replace("\r", "\n").strip().split("\n")
+    if any(_FENCE_RE.match(x) for x in lines):
+        lines = [x for x in lines if not _FENCE_RE.match(x)]
+    header = (header or "").strip()
+    starts = [i for i, x in enumerate(lines) if _is_entry(x)]
+    at = next((i for i, x in enumerate(lines) if header and x.strip() == header), None)
+    if at is not None and (not starts or at <= starts[0]):
+        lines = lines[at:]
+        starts = [i - at for i in starts]
+    elif starts and 0 < starts[0] <= 3:
+        lines = lines[starts[0]:]  # "Here are the timestamps:" and the like
+        starts = [i - starts[0] for i in starts]
+    if starts:
+        last = starts[-1]
+        tail = lines[last + 1:]
+        # after the list only blank lines and the single closing period belong to the result
+        if any(x.strip() not in ("", ".") for x in tail) and len([x for x in tail if x.strip()]) <= 3:
+            keep = [x for x in tail if x.strip() in ("", ".")]
+            if "." in (x.strip() for x in keep):
+                lines = lines[:last + 1] + ["", "", "."]
+            else:
+                lines = lines[:last + 1]
+    return "\n".join(lines).strip() + "\n"
+
+
+def save_pasted_answer(package_path: str, answer: str, header: str = "") -> tuple[Path, list[str]]:
+    """Save a chatbot's answer as the result for this package (same name, so its times link to the stream), then
+    remove the package. -> (result path, warnings to check before posting). Raises ValueError for an answer that
+    isn't one."""
+    if looks_like_package(answer):
+        raise ValueError("The clipboard still holds the text for Claude, not Claude's answer. In Claude, click the "
+                         "Copy button under its answer first.")
+    text = clean_pasted_answer(answer, header)
+    if not text.strip():
+        raise ValueError("The clipboard is empty. In Claude, click the Copy button under its answer first.")
+    pkg = Path(package_path)
+    try:
+        duration = package_duration(pkg.read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        duration = None
+    stem = pkg.name[:-len(PACKAGE_SUFFIX)] if pkg.name.lower().endswith(PACKAGE_SUFFIX) else pkg.stem
+    out = unique_path(str(pkg.parent), stem)
+    out.write_text(text, encoding="utf-8")
+    try:
+        pkg.unlink()
+    except OSError:
+        pass
+    return out, check_result(text, duration)
 
 
 def find_deno() -> Optional[str]:
@@ -1165,6 +1296,7 @@ class Runner:
         self.needs_file: list[str] = []  # videos that can't be read logged out (age-restricted etc.)
         self.waiting: list[tuple[str, str]] = []  # (video id, title): still live or no captions yet
         self.transcribed: list[str] = []  # transcripts made in a transcribe-only run
+        self.packages: list[str] = []  # texts for Claude saved in a "copy and paste into Claude" run
         self._deno = find_deno()
         self._model = cfg.model  # can change during the run when a model is busy or out of today's requests
         self._out: set = set()  # models that ran out of today's requests during this run
@@ -1245,9 +1377,9 @@ class Runner:
             if not self.urls_text.strip():
                 raise RuntimeError("Paste at least one YouTube link first.")
             return
-        if not c.api_key:
+        if not c.by_hand and not c.api_key:
             raise RuntimeError("Enter your Gemini API key in Settings.")
-        if not c.model:
+        if not c.by_hand and not c.model:
             raise RuntimeError("Pick a Gemini model in Settings.")
         if not c.prompt.strip():
             raise RuntimeError("The prompt is empty. Pick a preset on the Prompt page.")
@@ -1325,8 +1457,10 @@ class Runner:
         transcript = "\n".join(lines)
         if self.cfg.save_transcript:
             out_path.with_suffix(".transcript.txt").write_text(transcript, encoding="utf-8")
-        self.status(f"Asking Gemini: {title[:60]}")
         sent = compact_lines(lines, self.cfg.merge_seconds)
+        if self.cfg.by_hand:
+            return self._save_package("\n".join(sent), title, out_path, duration)
+        self.status(f"Asking Gemini: {title[:60]}")
         self.log(f"Sending {len(sent)} transcript lines ({len(lines)} captions) to {self._model} ...")
         if self._helper_applies(self._model):
             text = self._ask_with_helper("\n".join(sent), duration)
@@ -1351,6 +1485,24 @@ class Runner:
         self.log(f"Saved: {out_path.name}", "ok")
         for w in check_result(text, duration):
             self.log(f"Check before posting: {w}.", "warn")
+        return "done"
+
+    def _save_package(self, transcript: str, title: str, out_path: Path, duration: Optional[float]) -> str:
+        """By hand: save the prompt and transcript as one text to paste into Claude (no Gemini request)."""
+        c = self.cfg
+        f = c.form
+        topic_rule = bool(f is not None and c.topic_summaries and f.get("summary_on", True))
+        text = build_package(build_system_prompt(c.prompt, c.min_segment_minutes), transcript, title, duration,
+                             topic_rule)
+        path = out_path.with_name(out_path.stem + PACKAGE_SUFFIX)
+        path.write_text(text, encoding="utf-8")
+        self.packages.append(str(path))
+        self.log(f"Ready for Claude: {path.name} (about {package_tokens(text):,} tokens). Open the Results page to "
+                 "copy it.", "ok")
+        if package_tokens(text) > PACKAGE_LONG_TOKENS:
+            self.log("This one is very long and may be more than Claude takes in one message. If Claude says it's "
+                     "too long, raise Settings → AI requests → Merge captions into (e.g. 30 seconds) and run it again.",
+                     "warn")
         return "done"
 
     # ---- one caption file
@@ -1944,4 +2096,5 @@ class Runner:
             summary["needs_file"] = list(self.needs_file)
             summary["waiting_list"] = list(self.waiting)
             summary["transcribed"] = list(self.transcribed)
+            summary["packages"] = list(self.packages)
         return summary

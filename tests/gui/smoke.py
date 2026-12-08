@@ -350,6 +350,46 @@ check(worklist.backlog(a.s)[0]["done"] == 1, "the backlog counts it as done")
 a.s["backlog"] = []
 core.generate = _gen
 
+print("7i. Claude by hand: copy the text out, paste the answer back")
+import ui_common
+clip = {"text": ""}
+ui_common.write_clipboard = lambda w, t: clip.update(text=t) or True
+ui_common.read_clipboard = lambda w: clip["text"]
+sent = []
+core.generate = lambda *a: sent.append(a) or "x"
+a.v_key.set("")  # no Gemini key needed
+a.v_ai_mode.set(appmod.AI_MODES[core.AI_MODE_BY_HAND])
+a.urls_box.buf = "hhhhhhhhhhh"
+a.v_skip.set(True)
+a.start()
+pump(lambda: a.btn_start.kw.get("state") == "normal", timeout=10)
+check(a.s["ai_mode"] == "claude" and not sent, "no Gemini request and no key needed")
+check("ready for Claude" in a.status_lbl.kw["text"], "status says ready for Claude: " + a.status_lbl.kw["text"])
+check("Paste into Claude (1)" in a.btn_view.kw["text"], "View results button points to it")
+check(a.banner.gridded and "ready for Claude" in a.banner_lbl.kw["text"], "banner explains the next step")
+a.show_page("results")
+pkg = a._selected_result
+check(pkg.endswith("[hhhhhhhhhhh]" + core.PACKAGE_SUFFIX), "the text for Claude is listed and selected: " + pkg)
+check(a._package_bar.gridded and not a._result_bar.gridded, "Copy / Paste buttons shown instead of the result ones")
+a.copy_package()
+check("<<<TRANSCRIPT" in clip["text"] and "hello" in clip["text"], "Copy for Claude puts prompt + transcript on "
+      "the clipboard")
+messagebox.CALLS.clear()
+a.paste_answer()  # still the text for Claude on the clipboard
+check(messagebox.CALLS and "Copy button" in messagebox.CALLS[-1][1] and os.path.exists(pkg),
+      "pasting before copying Claude's answer explains what to do")
+clip["text"] = "Here you go:\n\nTimestamps:\n\n00:00:05 – Caller – Christian – Length: ~5 minutes\n"
+a.paste_answer()
+res = a._selected_result
+check(res.endswith("[hhhhhhhhhhh].txt") and not os.path.exists(pkg), "the answer is saved as the result")
+check(a._result_bar.gridded and not a._package_bar.gridded, "the normal result buttons are back")
+check(a.view_box.tags.get("ts_link"), "its times are clickable")
+check(Path(res).read_text(encoding="utf-8").startswith("Timestamps:"), "chat before the list was removed")
+a.v_ai_mode.set(appmod.AI_MODES[core.AI_MODE_GEMINI])
+a.v_key.set("GOODKEY")
+core.generate = _gen
+a.urls_box.buf = ""
+
 print("8. relaunch")
 a._on_close()
 saved = json.loads(settings.settings_path().read_text())

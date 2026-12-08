@@ -1634,6 +1634,58 @@ RESULT = ("Timestamps:\n\n00:00 – Intro\n\n"
           "act-and-potency arguments for God.\n\n.\n")
 
 
+class ClaudeByHandTests(unittest.TestCase):
+    """"Copy and paste into Claude": the text to paste, and reading Claude's answer back."""
+
+    def test_package_layout(self):
+        text = core.build_package("Find calls over {min_minutes}", "[00:00:05] hello", "My stream", 3723,
+                                  topic_rule=True)
+        self.assertTrue(text.startswith("Stream: My stream\nStream length: 01:02:03\n"))
+        # transcript first, then the instructions, then the closing reminder
+        self.assertLess(text.index("[00:00:05] hello"), text.index("INSTRUCTIONS"))
+        self.assertIn(core.TOPIC_SUMMARY_RULE, text)
+        self.assertTrue(core.looks_like_package(text))
+        self.assertEqual(core.package_duration(text), 3723)
+        self.assertNotIn(core.TOPIC_SUMMARY_RULE, core.build_package("p", "t"))
+        self.assertIsNone(core.package_duration(core.build_package("p", "t")))
+
+    def test_clean_answer(self):
+        chat = ("Here are the timestamps:\n\n```\nTimestamps:\n\n00:00 – Intro\n\n00:12:30 – Sam – ~14 minutes\n"
+                "```\n\nLet me know if you'd like changes!")
+        self.assertEqual(core.clean_pasted_answer(chat, "Timestamps:"),
+                         "Timestamps:\n\n00:00 – Intro\n\n00:12:30 – Sam – ~14 minutes\n")
+        # no header: a short line of chat before the list goes; the closing period stays
+        self.assertEqual(core.clean_pasted_answer("Sure!\n00:00 – Intro\n00:10:00 – A\n\n\n.\n\nHope that helps"),
+                         "00:00 – Intro\n00:10:00 – A\n\n\n.\n")
+        # a clean answer is kept exactly
+        clean = "Timestamps:\n\n00:00 – Intro\n\n01:02:03 – Jo – ~9 minutes\n"
+        self.assertEqual(core.clean_pasted_answer(clean, "Timestamps:"), clean)
+        self.assertEqual(core.clean_pasted_answer("No qualifying segments found.", "Timestamps:"),
+                         "No qualifying segments found.\n")
+
+    def test_save_answer(self):
+        with tempfile.TemporaryDirectory() as d:
+            pkg = Path(d, "My stream [aaaaaaaaaaa]" + core.PACKAGE_SUFFIX)
+            pkg.write_text(core.build_package("p", "[00:00:05] hi", "My stream", 600), encoding="utf-8")
+            self.assertEqual([p for _, p in core.list_packages(d)], [str(pkg)])
+            self.assertEqual(core.list_results(d), [])  # a text for Claude isn't a result
+            self.assertEqual(core.package_title(str(pkg)), "My stream")
+            with self.assertRaises(ValueError):  # forgot to copy Claude's answer
+                core.save_pasted_answer(str(pkg), pkg.read_text(encoding="utf-8"))
+            with self.assertRaises(ValueError):
+                core.save_pasted_answer(str(pkg), "  ")
+            out, warnings = core.save_pasted_answer(str(pkg), "00:00 – Intro\n00:20:00 – Past the end\n")
+            self.assertEqual(out.name, "My stream [aaaaaaaaaaa].txt")
+            self.assertEqual(core.video_id_from_result(str(out)), "aaaaaaaaaaa")  # times link to the stream
+            self.assertFalse(pkg.exists())
+            self.assertTrue(warnings)  # 00:20:00 is after the end of a 10-minute stream
+            self.assertEqual(core.find_existing_output(d, "aaaaaaaaaaa"), out.name)
+
+    def test_setting(self):
+        self.assertFalse(core.RunConfig.from_settings({}).by_hand)
+        self.assertTrue(core.RunConfig.from_settings({"ai_mode": "claude"}).by_hand)
+
+
 class TopicSummaryTests(unittest.TestCase):
     FORM = {"summary_on": True, "length_on": True, "name_on": True, "detail_on": True, "separator": "–"}
 
@@ -1696,6 +1748,26 @@ class LitePartsRunTests(LiteHelperRunTests):
         for n in callers.values():
             self.assertEqual(text.count(n), 1, text)  # every caller once, none lost in the middle
         self.assertTrue(any("5 overlapping parts" in m for _, m in self.logs), self.logs)
+
+
+class ClaudeByHandRunTests(FakeRunTests):
+    def test_run_saves_text_for_claude_without_gemini(self):
+        r = self.make("aaaaaaaaaaa\nbbbbbbbbbbb", by_hand=True)
+        r.cfg.api_key = r.cfg.model = ""  # no Gemini key needed
+        sm = r.run()
+        self.assertEqual(sm["done"], 1, self.logs)
+        self.assertEqual(self.calls, [])  # nothing sent to Gemini
+        self.assertEqual(self.rewrites, [])
+        self.assertEqual(sm["saved"], [])
+        self.assertEqual(len(sm["packages"]), 1)
+        pkg = Path(sm["packages"][0])
+        self.assertTrue(pkg.name.endswith("[aaaaaaaaaaa]" + core.PACKAGE_SUFFIX), pkg.name)
+        text = pkg.read_text(encoding="utf-8")
+        self.assertIn("caller one", text)
+        self.assertIn("find 4 min calls", text)
+        self.assertEqual(core.package_duration(text), 7200)
+        # not a result yet, so the next run makes it again instead of skipping the stream
+        self.assertIsNone(core.find_existing_output(self.tmp.name, "aaaaaaaaaaa"))
 
 
 class TopicSummaryRunTests(FakeRunTests):

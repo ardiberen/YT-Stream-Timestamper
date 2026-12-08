@@ -71,6 +71,18 @@ How the transcribing works (Whisper, via faster-whisper):
 - Downloading audio is a bigger request to YouTube than reading captions, so for big batches captions are still the gentler choice when they're ready.
 - Already made a transcript with another Whisper tool? Add its `.srt`, `.vtt`, `.json` or `.tsv` file with **Add caption files…**.
 
+## Use Claude instead of Gemini (copy and paste, free)
+
+If Gemini's free key keeps answering "busy", you can have Claude make the timestamps instead, in your own Claude chat (a free or Pro account). The app doesn't connect to Claude: you copy and paste.
+
+1. **Settings → AI → Find timestamps with:** choose **Claude (copy and paste, free)**. No Gemini key is needed.
+2. Run as usual: links, caption files or **Transcribe a recording…**. Instead of asking Gemini, the app saves each stream's transcript together with your prompt from the Prompt page as one text (`<name>.for-claude.txt` in the output folder).
+3. On the **Results** page, streams waiting for Claude are listed at the top. Pick one and click **1. Copy for Claude**.
+4. Open claude.ai (the **Open claude.ai** button), start a new chat, paste (Ctrl+V) and send. A long stream is pasted as an attachment; that's fine.
+5. When Claude has answered, click the Copy button under its answer, then **2. Paste Claude's answer** in the app. It's saved as that stream's result, with clickable times and the clip list, just like a Gemini result. A line of chat around the list ("Here are the timestamps:") is removed.
+
+Tips: use a new chat for each stream. A long stream is a big message, so you may only get a few in a row before Claude asks you to wait. If Claude says a stream is too long, raise **Settings → AI requests → Merge captions into** (e.g. 30 seconds) and run it again.
+
 ## Account safety
 
 The app **never signs in to YouTube**:
