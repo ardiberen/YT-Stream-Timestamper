@@ -485,6 +485,47 @@ class AccountSafetyTests(unittest.TestCase):
         for flag in ("--ignore-config", "--no-cookies", "--no-cookies-from-browser"):
             self.assertIn(flag, core.SAFE_YTDLP_ARGS)
 
+    def test_ytdlp_errors_are_raised_not_swallowed(self):
+        try:
+            import yt_dlp
+        except ImportError:
+            self.skipTest("yt-dlp not installed")
+        for base in (None, core.SAFE_AUDIO_ARGS):
+            self.assertIs(core.build_ydl_opts([], None, core._YtLogger(lambda *a: None), base)["ignoreerrors"],
+                          False)
+        seen = []
+
+        class FakeYDL(yt_dlp.YoutubeDL):  # the real class's helpers (option checks) stay; nothing is fetched
+            answer = None
+
+            def __init__(self, opts):
+                seen.append(opts)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def extract_info(self, url, download=False):
+                return FakeYDL.answer
+
+        old = yt_dlp.YoutubeDL
+        yt_dlp.YoutubeDL = FakeYDL  # noqa: F811
+        try:
+            for whisper in (False, True):
+                cfg = core.RunConfig(api_key="k", model="m", prompt="p", output_dir=".", use_whisper=whisper)
+                r = core.Runner(cfg, "", lambda *a: None, lambda *a: None, lambda m: None, threading.Event())
+                FakeYDL.answer = None
+                with self.assertRaises(RuntimeError):  # never a confusing "'NoneType' object has no attribute"
+                    r._fetch_info("https://www.youtube.com/watch?v=aaaaaaaaaaa")
+                FakeYDL.answer = {"id": "aaaaaaaaaaa"}
+                self.assertEqual(r._fetch_info("u"), {"id": "aaaaaaaaaaa"})
+                # transcribing looks a live stream up the way it will be recorded: from its start
+                self.assertEqual(bool(seen[-1].get("live_from_start")), whisper)
+        finally:
+            yt_dlp.YoutubeDL = old
+
     def test_ytdlp_options_have_no_login(self):
         try:
             import yt_dlp  # noqa: F401

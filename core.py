@@ -1208,6 +1208,9 @@ def build_ydl_opts(extra: list[str], deno_path: Optional[str], logger, base_args
         opts.pop("username", None)
         opts.pop("password", None)
         opts.pop("usenetrc", None)
+        # yt-dlp's command line default ('only_download') swallows errors: a refused video then comes back as
+        # nothing instead of an error, which hides the reason (and YouTube's "confirm you're not a bot")
+        opts["ignoreerrors"] = False
         opts["logger"] = logger
         return opts
     raise RuntimeError(f"Could not set up yt-dlp: {last}")
@@ -1399,8 +1402,14 @@ class Runner:
     def _fetch_info(self, url: str) -> dict:
         import yt_dlp
 
-        with yt_dlp.YoutubeDL(self._opts([])) as ydl:
-            return ydl.extract_info(url, download=False)
+        # transcribing: a stream that's still live is looked up the way it will be recorded (from its start), so
+        # its audio formats can be picked; it changes nothing for a stream that has ended
+        extra = ["--live-from-start"] if self.cfg.use_whisper else []
+        with yt_dlp.YoutubeDL(self._opts(extra)) as ydl:
+            info = ydl.extract_info(url, download=False)
+        if not info:
+            raise RuntimeError("YouTube gave no details for this video.")
+        return info
 
     def _list_entries(self, url: str) -> list[dict]:
         import yt_dlp
