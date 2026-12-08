@@ -1573,8 +1573,12 @@ class Runner:
             self.log(f"Skipping {vid}: the stream hasn't started yet.", "warn")
             return "skipped", True
         if live == "is_live":
+            if c.use_whisper:
+                return self._follow_live(vid, url, title), True
             self.waiting.append((vid, title))
-            self.log(f"{vid}: still live. Its captions come after it ends, so it goes on the waiting list.", "warn")
+            self.log(f"{vid}: still live. Its captions come after it ends, so it goes on the waiting list. (To follow "
+                     "it live instead, use Transcribe a recording… with its link: the app records it from the start "
+                     "and transcribes it as it goes.)", "warn")
             return "waiting", True
         dur = info.get("duration") or 0
         if dur and dur < c.min_stream_minutes * 60:
@@ -1667,6 +1671,11 @@ class Runner:
             except OSError:
                 pass
             self.log(f"Transcript saved: Transcripts\\{srt.name}", "ok")
+        return self._after_transcript(srt, vid, title, dur)
+
+    def _after_transcript(self, srt: Path, vid: str, title: str, dur) -> str:
+        """A stream's finished transcript -> its result (or, transcripts only, just list it)."""
+        c = self.cfg
         if c.transcribe_only:
             self.transcribed.append(str(srt))
             return "done"
@@ -1675,6 +1684,125 @@ class Runner:
             self.log(f"{vid}: the transcript is empty (no speech found).", "error")
             return "failed"
         return self._finish(lines, title, Path(c.output_dir, f"{safe_filename(title)} [{vid}].txt"), dur)
+
+    # ---- a stream that's still live: record it from the start and transcribe it as it comes in
+    def _follow_live(self, vid: str, url: str, title: str) -> str:
+        """Record a live stream from its start (logged out, audio only) and transcribe the recording while it's
+        being written: first the part already streamed, then each new 10 minutes as it comes in. When the stream
+        ends, the transcript is ready at once and the timestamps follow as usual."""
+        import transcribe
+
+        c = self.cfg
+        folder = Path(c.output_dir, "Transcripts")
+        audio_dir = folder / "audio"
+        srt = folder / f"{safe_filename(title, 100)} [{vid}].srt"
+        if srt.exists():
+            self.log(f"Using the transcript made earlier: {srt.name}")
+            return self._after_transcript(srt, vid, title, None)
+        audio_dir.mkdir(parents=True, exist_ok=True)
+        for old in audio_dir.glob(glob_escape(vid) + ".*"):  # an earlier, unfinished recording: start clean
+            try:
+                old.unlink()
+            except OSError:
+                pass
+        self.log("This stream is live. The app records it from the start (audio only, logged out) and transcribes "
+                 "it as it goes: first the part already streamed, then each new 10 minutes. Keep the app open until "
+                 "the stream ends; the timestamps follow right after.", "info")
+        if self._whisper_model is None:
+            self.status("Loading the speech model…")
+            self._whisper_model = self._interruptible(transcribe.load_model, c.whisper_model)
+        self._fragment_globs = [(audio_dir, glob_escape(vid) + ".*")]
+        self._fragments = [srt.with_name(srt.name + ".partial")]
+
+        finished = threading.Event()
+        rec: dict = {"paths": [], "error": None, "started": time.time(), "abort": threading.Event()}
+        worker = threading.Thread(target=self._record_live, args=(vid, url, audio_dir, rec, finished), daemon=True)
+        worker.start()
+        reader = transcribe.GrowingFile(lambda: list(rec["paths"]), finished, self.stop)
+
+        def progress(done):
+            how = "keeping up with the live stream" if reader.waiting else "catching up"
+            self.status(f"Live: transcribed {fmt_ts(int(done))} of {title[:40]} ({how})")
+            self.log(f"  live: transcribed up to {fmt_ts(int(done))} ({how}).")
+
+        self.status(f"Live: recording {title[:40]} from the start…")
+        try:
+            partial, got = self._interruptible(
+                transcribe.transcribe_stream, transcribe.iter_stream_chunks(reader), srt, self._whisper_model,
+                c.caption_lang, progress, self.stop)
+            problem = None
+        except (transcribe.Stopped, StopRequested):
+            raise StopRequested()
+        except Exception as e:  # noqa: BLE001  (the recording couldn't be read)
+            partial, got, problem = srt.with_name(srt.name + ".partial"), 0.0, e
+            rec["abort"].set()  # don't go on recording something that can't be read
+        if not finished.wait(timeout=120):  # the recording ended on its own; give the download a moment to close
+            self.log("The recording didn't finish cleanly; using what was recorded.", "warn")
+        err = rec["error"]
+        if isinstance(err, StopRequested) or self.stop.is_set():
+            raise StopRequested()
+        if err is not None and BLOCKED_RE.search(str(err)):
+            raise YouTubeBlocked(str(err))
+        if err is not None and is_tls_problem(err):
+            raise NetworkTrustProblem(TLS_PROBLEM_MSG.format(what="YouTube"))
+        mins = (time.time() - rec["started"]) / 60
+        self.log(f"Live recording ended after {mins:.0f} min of following it; {fmt_ts(int(got))} of audio "
+                 "transcribed.")
+        if err is not None or problem is not None:
+            why = _last_line(str(err if err is not None else problem))
+            if got < 60:
+                # nothing usable: most often YouTube doesn't allow this stream to be recorded from the start
+                self.waiting.append((vid, title))
+                self.log(f"{vid}: couldn't record this live stream ({why}). It may not allow rewinding. It goes on "
+                         "the waiting list, to be done from YouTube's captions after it ends.", "warn")
+                self._discard_live(audio_dir, vid, partial)
+                return "waiting"
+            self.log(f"{vid}: the live recording stopped early ({why}). The transcript covers only the first "
+                     f"{fmt_ts(int(got))}, so no timestamps were made from it. When the stream has ended, run its "
+                     "link again (or wait for YouTube's captions).", "error")
+            self._discard_live(audio_dir, vid, None)  # the partial transcript stays, for a look
+            return "failed"
+        os.replace(partial, srt)
+        self._discard_live(audio_dir, vid, None)
+        self._fragments, self._fragment_globs = [], []
+        self.log(f"Transcript saved: Transcripts\\{srt.name}", "ok")
+        return self._after_transcript(srt, vid, title, got or None)
+
+    def _discard_live(self, audio_dir: Path, vid: str, partial: Optional[Path]) -> None:
+        for p in [*audio_dir.glob(glob_escape(vid) + ".*"), *([partial] if partial else [])]:
+            try:
+                p.unlink()
+            except OSError:
+                pass
+
+    def _record_live(self, vid: str, url: str, folder: Path, rec: dict, finished: threading.Event) -> None:
+        """Download thread: record the live stream's smallest audio-only version from its start until it ends.
+        rec["paths"] gets the file names it's written under (the ".part" name first); rec["error"] what went
+        wrong. `finished` is set when it ends, however it ends."""
+        import yt_dlp
+
+        stop = self.stop
+
+        def hook(d):
+            if stop.is_set():
+                raise StopRequested()
+            if rec["abort"].is_set():
+                raise RuntimeError("the recording couldn't be read")
+            names = [d.get("tmpfilename"), d.get("filename")]
+            paths = [Path(x) for x in names if x]
+            if paths and paths != rec["paths"]:
+                rec["paths"] = paths
+
+        try:
+            opts = self._opts(["-o", str(folder / f"{vid}.%(ext)s"), "--live-from-start"])
+            opts["progress_hooks"] = [hook]
+            opts["fixup"] = "never"  # never rewrite the file while it's being read
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                ydl.extract_info(url, download=True)
+        except BaseException as e:  # noqa: BLE001  (reported by _follow_live)
+            rec["error"] = e
+        finally:
+            finished.set()
 
     def _audio_complete(self, vid: str, title: str, audio: Path, dur, live_status=None) -> bool:
         """Is the downloaded audio the whole stream? Right after a stream ends, YouTube can hand out only part

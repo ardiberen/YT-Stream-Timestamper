@@ -1158,7 +1158,9 @@ class App(ctk.CTk):
             choice = self._ask_choice(
                 "Transcribe", f"Transcribe {what} on this PC?\n\nThe app downloads just the audio (logged out) and "
                               "turns it into a transcript with Whisper. Transcripts are kept in the Transcripts "
-                              "folder.",
+                              "folder.\n\nA stream that's still live is recorded from its start and transcribed as "
+                              "it goes, so the timestamps are ready right when it ends. Keep the app open until "
+                              "then.",
                 [("links", "Yes, transcribe " + ("the link" if n == 1 else "the links"), "primary"),
                  ("file", "Choose a file instead", "secondary"), ("cancel", "Cancel", "ghost")], check, select)
         else:
@@ -1900,7 +1902,8 @@ class App(ctk.CTk):
             choice = self._ask_choice(
                 "Stop", "Stop transcribing?\n\nThe part transcribed so far can be kept, so the same recording or "
                         "link continues from there next time, or deleted. Finished transcripts and saved results "
-                        "are always kept.",
+                        "are always kept.\n\nA live stream that's being followed starts again from its beginning "
+                        "next time (catching up is quick).",
                 [("keep", "Stop, keep the part done", "primary"), ("discard", "Stop and delete it", "secondary"),
                  ("cancel", "Keep going", "ghost")])
             if choice not in ("keep", "discard"):
