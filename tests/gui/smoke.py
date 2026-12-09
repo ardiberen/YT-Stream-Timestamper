@@ -364,6 +364,12 @@ a.s["model_problem_choice"] = "ask"; a.v_problem.set(appmod.PROBLEM_CHOICES["ask
 a.v_host_segments.set(True); a.v_extra_calls.set(False); a._save_run_switches()
 check(a.s["host_segments"] is True and a.s["extra_calls"] is False, "Run page switches are remembered")
 check(core.RunConfig.from_settings(a.s).host_segments, "the run uses the Host segments switch")
+check(a.s.get("extra_calls_at_end", True) and core.RunConfig.from_settings(a.s).extra_at_end,
+      "extra calls go in their own list at the end by default")
+a.v_extra_end.set(False); a.collect()
+check(a.s["extra_calls_at_end"] is False and not core.RunConfig.from_settings(a.s).extra_at_end,
+      "unticking it is saved and used (in time order, for chapters)")
+a.v_extra_end.set(True); a.collect()
 a.v_host_segments.set(False); a._save_run_switches()
 old_model, old_backup = a.s["model"], a.s.get("backup_model", "")
 a.v_model.set("gemini-3.8-flash"); a.v_backup.set("gemini-3.1-flash-lite"); a._side_models_changed()
