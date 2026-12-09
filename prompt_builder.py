@@ -24,6 +24,11 @@ DEFAULT_FORM = {
     "chapter_intro": "Intro",
 }
 
+# Extra calls (Run page switch): a second, separate search for long conversations that aren't what "find" asks for,
+# e.g. a friendly caller the host kept on for a long time. The main search and its instructions are unchanged.
+EXTRA_FIND = "a caller or guest has a conversation with the host"
+EXTRA_IGNORE = "the host and moderators while no caller or guest is on, plus intros, ads and sponsor reads"
+
 BUILTIN_PRESETS: dict[str, dict] = {
     "Debate call-in show (callers who disagree with the host)": {
         "find": "a caller or guest argues against the host's position (for example religious callers debating an "
@@ -95,6 +100,75 @@ def validate_form(form: dict) -> list[str]:
     except ValueError:
         errs.append("Minimum length must be a number.")
     return errs
+
+
+def extra_form(form: dict, minutes: float) -> dict:
+    """The form for the extra-calls search: every long conversation, with the same name and summary columns."""
+    f = normalize_form(form)
+    f.update(find=EXTRA_FIND, ignore=EXTRA_IGNORE, min_minutes=f"{minutes:g}", detail_on=False)
+    return f
+
+
+# ---------------------------------------------------------------- host segments (Run page switch)
+# A separate search for what the hosts do on their own (monologues, announcements, the end-of-show wrap-up) and for
+# results announced on the show (bingo winners, best and worst callers). The main search is unchanged.
+
+def build_host_prompt(form: dict) -> str:
+    f = normalize_form(form)
+    show, desc = f["show"].strip(), f["description"].strip()
+    who = f'the YouTube channel "{show}"' if show else "a YouTube live stream"
+    return "\n".join([
+        f"You are an expert transcript analyzer for {who}" + (f" ({desc.rstrip('.')})." if desc else "."),
+        "Each transcript line is [HH:MM:SS] followed by what was said from that time on. Speakers are not labeled, "
+        "so work out who is talking from context.",
+        "",
+        "Find two things.",
+        "",
+        "1. HOST SEGMENTS: stretches of at least {min_minutes} minutes where one of the hosts talks on their own, "
+        "with no caller or guest on, about something that stands on its own:",
+        "- a prepared monologue, rant or argument on a topic",
+        "- an announcement about the show or channel (schedule changes, events, upcoming debates or guests, new "
+        "projects)",
+        "- a reaction to news or a clip",
+        "- a serious personal or community update",
+        "- the end-of-show wrap-up (looking back on the show, its callers and its results)",
+        "Do NOT list: the hosts talking about the caller who just left (commentary after a call), tech problems, "
+        "audio checks and setup, waiting for or screening callers, reading chat or super chats and thanking donors, "
+        "ads and sponsor reads, small talk and banter between calls, intros and sign-offs.",
+        "For each: start (HH:MM:SS, when it begins), end (HH:MM:SS, when the host moves on to something else or a "
+        "caller joins), host (the host's name if it's said, else empty), type (one or two words, e.g. Monologue, "
+        "Announcement, News, Update, Wrap-up), summary (a few words naming the topics, without \"the host talks "
+        "about\").",
+        "",
+        "2. RESULTS ANNOUNCED ON THE SHOW, only if they really happen (usually near the end):",
+        "- bingo: the winners of the show's bingo game, in order: the winner, then 2nd place, then 3rd place (as "
+        "many as are named)",
+        "- best: the best callers of the show (for example from the host's scoring), best first",
+        "- worst: the worst callers of the show, worst first",
+        "For each: time (HH:MM:SS, when it's announced), kind (bingo, best or worst), names (as said; viewer "
+        "handles as close as you can).",
+        "",
+        "Rules: use timestamps that appear in the transcript, in time order. Never split one segment into several. "
+        "Answer only with JSON (empty lists if nothing qualifies).",
+    ]) + "\n"
+
+
+AWARD_EMOJI = ("🏆", "⭐", "💀")
+
+
+def render_award(form: dict, start: int, kind: str, names: list[str]) -> str:
+    """A results line: the bingo winner (with 2nd and 3rd place), or the best or worst callers."""
+    f = normalize_form(form)
+    sep = f" {f['separator']} "
+    ts = f"{start // 3600:02d}:{start % 3600 // 60:02d}:{start % 60:02d}"
+    if kind == "bingo":
+        parts = [f"🏆 BINGO WINNER: {names[0]} 🏆"]
+        parts += [f"{place} place: {n}" for place, n in zip(("2nd", "3rd"), names[1:3])]
+    else:
+        word = "Best" if kind == "best" else "Worst"
+        icon = "⭐" if kind == "best" else "💀"
+        parts = [f"{icon} {word} caller{'s' if len(names) > 1 else ''}: {', '.join(names)}"]
+    return ts + sep + sep.join(parts)
 
 
 def build_prompt(form: dict) -> str:
@@ -228,6 +302,64 @@ CHECK_PROMPT = ("You are checking a DRAFT list of segments that another assistan
                 "said in the transcript.")
 
 
+def render_row(form: dict, seg: dict, tag: str = "") -> str:
+    """One entry line. tag: a label for an extra call, in the detail column (or after the name without one)."""
+    f = normalize_form(form)
+    t = int(seg["start"])
+    row = [f"{t // 3600:02d}:{t % 3600 // 60:02d}:{t % 60:02d}"]
+    if f["name_on"]:
+        row.append(seg.get("name") or "Unknown")
+    if tag:
+        row.append(tag)
+    elif f["detail_on"] and seg.get("detail"):
+        row.append(seg["detail"])
+    if f["length_on"] and seg.get("end") is not None:
+        row.append(f"Length: ~{max(1, round((seg['end'] - seg['start']) / 60))} minutes")
+    if f["summary_on"] and seg.get("summary"):
+        row.append(seg["summary"])
+    return f" {f['separator']} ".join(x.strip() for x in row)
+
+
+def insert_entries(text: str, form: dict, rows: list[tuple[int, str]]) -> str:
+    """Put extra entry lines [(start seconds, line)] into a finished result, each in time order among the
+    existing entries, with the result's own spacing. A result with no entries gets a fresh list."""
+    import re
+
+    f = normalize_form(form)
+    ts = re.compile(r"((?:\d{1,2}:)?\d{1,2}:\d{2})(?![\d:])")
+    lines = text.rstrip("\n").splitlines()
+    entries = []
+    for i, line in enumerate(lines):
+        m = ts.match(line.strip())
+        if m:
+            p = [int(x) for x in m.group(1).split(":")]
+            while len(p) < 3:
+                p.insert(0, 0)
+            entries.append((p[0] * 3600 + p[1] * 60 + p[2], i))
+    if not rows:
+        return text
+    if not entries:  # e.g. "No qualifying segments found." from the main search
+        segs = [{"start": t, "_line": line} for t, line in rows]
+        gap = "\n\n" if f["blank_between"] else "\n"
+        body = [f"00:00 {f['separator']} {f['chapter_intro'].strip() or 'Intro'}"] if f["chapters"] else []
+        body += [x["_line"] for x in sorted(segs, key=lambda x: x["start"])]
+        header = f["header"].strip()
+        out = (header + "\n\n" if header else "") + gap.join(body) + "\n"
+        return out + ("\n\n.\n" if f["trailing_period"] else "")
+    for t, line in sorted(rows, key=lambda r: r[0]):
+        later = [i for start, i in entries if start > t]
+        if later:
+            at = min(later)
+            new, own = ([line, ""] if f["blank_between"] else [line]), at
+        else:
+            at = max(i for _s, i in entries) + 1
+            new = ["", line] if f["blank_between"] else [line]
+            own = at + len(new) - 1
+        lines[at:at] = new
+        entries = [(start, i + len(new) if i >= at else i) for start, i in entries] + [(t, own)]
+    return "\n".join(lines) + "\n"
+
+
 def render_segments(form: dict, segments: list[dict]) -> str:
     """Write tidied segments [{start, end, name, detail, summary}] (seconds) in the format chosen on the Prompt
     page, the same layout build_prompt() asks the AI for."""
@@ -240,17 +372,7 @@ def render_segments(form: dict, segments: list[dict]) -> str:
     if f["chapters"]:
         entries.append(f"00:00{sep}{f['chapter_intro'].strip() or 'Intro'}")
     for seg in segments:
-        t = int(seg["start"])
-        row = [f"{t // 3600:02d}:{t % 3600 // 60:02d}:{t % 60:02d}"]
-        if f["name_on"]:
-            row.append(seg.get("name") or "Unknown")
-        if f["detail_on"] and seg.get("detail"):
-            row.append(seg["detail"])
-        if f["length_on"] and seg.get("end") is not None:
-            row.append(f"Length: ~{max(1, round((seg['end'] - seg['start']) / 60))} minutes")
-        if f["summary_on"] and seg.get("summary"):
-            row.append(seg["summary"])
-        entries.append(sep.join(x.strip() for x in row))
+        entries.append(render_row(f, seg))
     out = ""
     header = f["header"].strip()
     if header:

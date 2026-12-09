@@ -145,6 +145,11 @@ class App(ctk.CTk):
         self.v_auto = bv(value=bool(s.get("auto_runs", True)))
         self.v_lite_helper = bv(value=bool(s.get("lite_helper", True)))
         self.v_topic_summaries = bv(value=bool(s.get("topic_summaries", True)))
+        self.v_extra_calls = bv(value=bool(s.get("extra_calls", False)))
+        self.v_extra_min = sv(value=n(s.get("extra_calls_minutes", 8)))
+        self.v_extra_tag = sv(value=str(s.get("extra_calls_tag") or "Non-debate"))
+        self.v_host_segments = bv(value=bool(s.get("host_segments", False)))
+        self.v_host_min = sv(value=n(s.get("host_segments_minutes", 4)))
         self.v_backlog_url = sv(value="")
         self.v_backlog_day = sv(value=n(s.get("backlog_per_day", worklist.BACKLOG_PER_DAY)))
         self.v_backlog_model = sv(value=s.get("backlog_model") or "gemini-3.5-flash-lite")
@@ -220,6 +225,19 @@ class App(ctk.CTk):
             b.grid(row=i + 1, column=0, sticky="ew", padx=12, pady=3)
             self.nav_buttons[key] = b
 
+        # quick model choice (the same settings as Settings → AI requests)
+        mf = ctk.CTkFrame(sb, fg_color="transparent")
+        mf.grid(row=len(NAV) + 1, column=0, sticky="new", padx=18, pady=(22, 0))
+        mf.grid_columnconfigure(0, weight=1)
+        ui.label(mf, "AI model", 12, color=ui.MUTED).grid(row=0, column=0, sticky="w")
+        ctk.CTkComboBox(mf, values=ui.MODELS, variable=self.v_model, height=30, font=ui.font(12),
+                        command=lambda _v: self._side_models_changed()).grid(row=1, column=0, sticky="ew",
+                                                                           pady=(2, 10))
+        ui.label(mf, "Backup model", 12, color=ui.MUTED).grid(row=2, column=0, sticky="w")
+        ctk.CTkComboBox(mf, values=[NO_BACKUP] + ui.MODELS, variable=self.v_backup, height=30, font=ui.font(12),
+                        command=lambda _v: self._side_models_changed()).grid(row=3, column=0, sticky="ew",
+                                                                           pady=(2, 0))
+
         sb.grid_rowconfigure(len(NAV) + 1, weight=1)
         r = len(NAV) + 2
         self.side_key = ctk.CTkButton(sb, text="", anchor="w", height=30, fg_color="transparent",
@@ -228,6 +246,10 @@ class App(ctk.CTk):
         self.side_key.grid(row=r, column=0, sticky="ew", padx=12)
         ui.label(sb, f"   Version {ui.VERSION}", 11, color=ui.MUTED).grid(row=r + 1, column=0, sticky="ew",
                                                                          padx=12, pady=(8, 16))
+
+    def _side_models_changed(self):
+        """A model picked in the sidebar is saved right away (the Settings page shows the same choice)."""
+        self.persist()
 
     def show_page(self, key: str):
         for k, page in self.pages.items():
@@ -318,6 +340,16 @@ class App(ctk.CTk):
         self.btn_start.pack(side="left")
         self.btn_stop = ui.button(ctl, "■  Stop", self.stop, kind="danger", width=110, height=44, state="disabled")
         self.btn_stop.pack(side="left", padx=10)
+        # also look for: two optional extra searches, side by side, with a round "?" like the rest of the app
+        ctk.CTkCheckBox(ctl, text="Extra calls", variable=self.v_extra_calls, font=ui.font(13), checkbox_width=20,
+                        checkbox_height=20, command=self._save_run_switches).pack(side="left", padx=(14, 0))
+        ctk.CTkCheckBox(ctl, text="Host segments", variable=self.v_host_segments, font=ui.font(13),
+                        checkbox_width=20, checkbox_height=20,
+                        command=self._save_run_switches).pack(side="left", padx=(10, 0))
+        ctk.CTkButton(ctl, text="?", width=22, height=22, corner_radius=11, fg_color=ui.SECONDARY,
+                      hover_color=ui.SECONDARY_HOVER, text_color=ui.MUTED, font=ui.font(12, "bold"),
+                      command=lambda: messagebox.showinfo(APP_NAME, self.RUN_SWITCHES_HELP)).pack(side="left",
+                                                                                                  padx=(2, 0))
         ui.button(ctl, "Open output folder", self.open_output, kind="secondary", height=44).pack(side="right")
         self.btn_view = ui.button(ctl, "View results", lambda: self.show_page("results"), kind="secondary",
                                   height=44)
@@ -940,9 +972,10 @@ class App(ctk.CTk):
 
         i = add_card("AI requests", "Retries, backup model, and how captions are packed to save your free quota.",
                      folded=True)
-        r = srow(i, 0, "Retries when Gemini is busy", num_entry(i, self.v_retries),
-                 "Every attempt counts against a free key's daily requests, even a 'busy' answer, so keep this "
-                 "low (2-3).")
+        r = srow(i, 0, "Tries when Gemini is busy", num_entry(i, self.v_retries),
+                 "How many times the model you picked is asked when Gemini answers 'busy', at least a minute "
+                 "apart. Then up to 2 other models get one try each. Every try counts against a free key's daily "
+                 "requests, even a 'busy' answer, so keep this low (2).")
         r = srow(i, r, "When a model is busy or out", ctk.CTkOptionMenu(
             i, values=list(PROBLEM_CHOICES.values()), variable=self.v_problem, width=260, height=34),
                  "What to do when Gemini stays busy, or a model has used up today's free requests. 'Wait' puts the "
@@ -967,6 +1000,22 @@ class App(ctk.CTk):
                  "After the list is made, one small Flash-Lite request rewrites each one-line summary as just its "
                  "topics (e.g. 'Contingency arguments for God' instead of 'Sephu calls in to debate the hosts "
                  "about...'). Only the summaries are sent; times and names never change. Guided Prompt form only.")
+        ef = ctk.CTkFrame(i, fg_color="transparent")
+        ui.label(ef, "at least", 13).pack(side="left")
+        ctk.CTkEntry(ef, textvariable=self.v_extra_min, width=50, height=32).pack(side="left", padx=6)
+        ui.label(ef, "minutes, marked as", 13).pack(side="left")
+        ctk.CTkEntry(ef, textvariable=self.v_extra_tag, width=140, height=32).pack(side="left", padx=6)
+        r = srow(i, r, "Extra calls", ef,
+                 "Turned on with the 'Extra calls' box next to Start. Long calls that aren't what the Prompt page "
+                 "looks for (e.g. a friendly caller on a debate show that the host kept on), put in among the other "
+                 "entries in time order with this label.")
+        hf = ctk.CTkFrame(i, fg_color="transparent")
+        ui.label(hf, "at least", 13).pack(side="left")
+        ctk.CTkEntry(hf, textvariable=self.v_host_min, width=50, height=32).pack(side="left", padx=6)
+        ui.label(hf, "minutes", 13).pack(side="left")
+        r = srow(i, r, "Host segments", hf,
+                 "Turned on with the 'Host segments' box next to Start. Monologues, announcements, news reactions "
+                 "and the end-of-show wrap-up, plus bingo winners and best/worst callers when they're announced.")
         srow(i, r, "Merge captions into", self._with_unit(i, self.v_merge, "second blocks (0 = off)"),
              "Fewer, longer lines use fewer tokens. Timestamps can be up to this many seconds early. 15 is a good "
              "balance; up to 60 is allowed.")
@@ -1084,6 +1133,15 @@ class App(ctk.CTk):
         else:
             self.banner_btn.grid_remove()
         self.banner.grid()
+        # CustomTkinter can skip drawing text that was set while the banner was hidden: lay the banner out, then
+        # set the text again so it's drawn
+        try:
+            self.update_idletasks()
+            self.banner_lbl.configure(text=text)
+            if button and command:
+                self.banner_btn.configure(text=button)
+        except Exception:  # noqa: BLE001  (never let a redraw problem stop a message)
+            pass
 
     def hide_banner(self):
         self._banner_visible = False
@@ -1313,8 +1371,10 @@ class App(ctk.CTk):
             s["delay_min"] = num(self.v_dmin, "Wait between videos (first box)")
             s["delay_max"] = num(self.v_dmax, "Wait between videos (second box)")
             s["max_videos"] = num(self.v_max, "Newest videos", int)
-            s["max_retries"] = max(1, num(self.v_retries, "Retries", int))
+            s["max_retries"] = max(1, num(self.v_retries, "Tries when Gemini is busy", int))
             s["merge_seconds"] = min(60, num(self.v_merge, "Merge captions into", int))
+            s["extra_calls_minutes"] = max(1, num(self.v_extra_min, "Extra calls: at least", int))
+            s["host_segments_minutes"] = max(1, num(self.v_host_min, "Host segments: at least", int))
             s["backlog_per_day"] = num(self.v_backlog_day, "Backlog streams per day", int)
             s["backlog_model"] = self.v_backlog_model.get().strip() or "gemini-3.5-flash-lite"
         except ValueError as e:
@@ -1340,6 +1400,9 @@ class App(ctk.CTk):
         s["auto_runs"] = bool(self.v_auto.get())
         s["lite_helper"] = bool(self.v_lite_helper.get())
         s["topic_summaries"] = bool(self.v_topic_summaries.get())
+        s["extra_calls"] = bool(self.v_extra_calls.get())
+        s["host_segments"] = bool(self.v_host_segments.get())
+        s["extra_calls_tag"] = self.v_extra_tag.get().strip() or "Non-debate"
         s["transcribe_then_timestamps"] = bool(self.v_then_ts.get())
         s["whisper_model"] = self.v_whisper.get() if self.v_whisper.get() in transcribe.MODELS else "base"
         adv = bool(self.v_adv.get())
@@ -1849,6 +1912,7 @@ class App(ctk.CTk):
         self.s["model_cooloff"] = cfg.cooloff = {m: t for m, t in cool.items() if float(t) > time.time()}
         cfg.out_today = tuple(usage._today(self.s)["out"])
         cfg.model_choices = tuple(dict.fromkeys([*ui.MODELS, self.s.get("model", "")]))
+        cfg.partial_dir = str(store.app_dir() / "partial")  # main lists waiting for their add-on steps
         cfg.transcribe_only = transcribe_only
         self._transcribe_only_run = transcribe_only
         self._run_whisper = bool(whisper)
@@ -1961,6 +2025,18 @@ class App(ctk.CTk):
             self.v_problem.set(PROBLEM_CHOICES[self.s["model_problem_choice"]])
             self.persist()
         return (choice, picked)
+
+    def _save_run_switches(self):
+        self.s["extra_calls"] = bool(self.v_extra_calls.get())
+        self.s["host_segments"] = bool(self.v_host_segments.get())
+        self.persist()
+
+    RUN_SWITCHES_HELP = (
+        "Extra calls: also list long calls that aren't what the Prompt page looks for, e.g. a friendly caller the "
+        "host kept on (Settings → AI requests sets the length and label). Host segments: also list the hosts' "
+        "monologues, announcements, news reactions and end-of-show wrap-up, plus bingo winners and best/worst "
+        "callers. Each is a separate Flash-Lite search after the main one (about 1-2 requests per 90 minutes of "
+        "stream), put in among the entries in time order. Guided Prompt form only.")
 
     # ================================================================== queue -> UI
     def _config_log_tags(self):
@@ -2119,6 +2195,8 @@ class App(ctk.CTk):
                f"{sm['failed']} failed"
         if sm.get("waiting"):
             text += f", {sm['waiting']} waiting for captions"
+        if sm.get("paused"):
+            text += f", {sm['paused']} waiting for Gemini"
         text += "."
         if sm["stopped"]:
             text = "Stopped. " + text
@@ -2160,10 +2238,12 @@ class App(ctk.CTk):
                               "signs in.\n\nWait several hours (or until tomorrow) before using links again. "
                               "Caption files from YouTube Studio work in the meantime.")
         elif sm.get("gemini_wait"):
-            n = sum(1 for v in (sm.get("outcomes") or {}).values() if v == "waiting")
-            why = "is busy" if sm["gemini_wait"] == "busy" else "is out of today's free requests"
-            self.show_banner(f"{sm.get('gemini_wait_model')} {why}, so {n} stream{'s' if n != 1 else ''} went on "
-                             "the waiting list. They run on their own later while the app is open.", "warn",
+            n = sum(1 for v in (sm.get("outcomes") or {}).values() if v == "paused")
+            busy = sm["gemini_wait"] == "busy"
+            why = "is busy" if busy else "is out of today's free requests"
+            when = "in about 15 minutes" if busy else "once the requests reset"
+            self.show_banner(f"{sm.get('gemini_wait_model')} {why}, so {n} stream{'s' if n != 1 else ''} will be "
+                             f"tried again {when}, on their own while the app is open.", "warn",
                              "Open Queue page", lambda: self.show_page("queue"))
         elif n_pkg and not auto:
             self.show_banner(f"{n_pkg} stream{'s are' if n_pkg != 1 else ' is'} ready for the AI chat. On the "
@@ -2189,8 +2269,11 @@ class App(ctk.CTk):
     def _update_worklist(self, sm: dict):
         """Every run (automatic or not) updates the Queue page's lists."""
         before = {w["id"] for w in worklist.waiting(self.s)}
-        worklist.apply_outcomes(self.s, sm.get("outcomes") or {}, dict(sm.get("waiting_list") or []))
-        new = [v for v, _ in sm.get("waiting_list") or [] if v not in before]
+        busy = sm.get("gemini_wait") == "busy"
+        worklist.apply_outcomes(self.s, sm.get("outcomes") or {}, dict(sm.get("waiting_list") or []),
+                                paused_retry=worklist.BUSY_RETRY_SECONDS if busy else None)
+        outcomes = sm.get("outcomes") or {}
+        new = [v for v, _ in sm.get("waiting_list") or [] if v not in before and outcomes.get(v) != "paused"]
         if new:
             self._append_log(f"{len(new)} stream(s) added to the waiting list. While the app is open it checks them "
                              "about once an hour and runs them when the captions appear (Queue page).", "info")

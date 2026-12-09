@@ -326,9 +326,19 @@ check(a.s["model_cooloff"].get(a.s["model"], 0) > time.time(), "the busy model c
 asked.clear(); used.clear()
 a.start()
 pump(lambda: a.btn_start.kw.get("state") == "normal", timeout=15)
-check(not asked and used == [lite, lite], "next run: no question, no request to the cooling model, and the "
-      "Flash-Lite helper's two requests: %r" % used)
+check(not asked and used == [a.s["model"], a.s["model"], lite, lite],
+      "next run: no question, the model picked in Settings still gets its 2 tries, then the remembered backup "
+      "with the Flash-Lite helper's two requests: %r" % used)
 a.s["model_problem_choice"] = "ask"; a.v_problem.set(appmod.PROBLEM_CHOICES["ask"]); a.s["model_cooloff"] = {}
+a.v_host_segments.set(True); a.v_extra_calls.set(False); a._save_run_switches()
+check(a.s["host_segments"] is True and a.s["extra_calls"] is False, "Run page switches are remembered")
+check(core.RunConfig.from_settings(a.s).host_segments, "the run uses the Host segments switch")
+a.v_host_segments.set(False); a._save_run_switches()
+old_model, old_backup = a.s["model"], a.s.get("backup_model", "")
+a.v_model.set("gemini-3.8-flash"); a.v_backup.set("gemini-3.1-flash-lite"); a._side_models_changed()
+check(a.s["model"] == "gemini-3.8-flash" and a.s["backup_model"] == "gemini-3.1-flash-lite",
+      "models picked in the sidebar are saved")
+a.v_model.set(old_model); a.v_backup.set(old_backup or appmod.NO_BACKUP); a._side_models_changed()
 core.generate, core.generate_json = _gen, _gj7
 a.v_skip.set(True)
 a.urls_box.buf = ""
