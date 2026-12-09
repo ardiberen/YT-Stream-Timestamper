@@ -24,7 +24,44 @@ DEFAULT_FORM = {
     "trailing_period": False,
     "chapters": True,  # add a 00:00 first line so YouTube makes chapters from a description
     "chapter_intro": "Intro",
+    "intro_summary": False,  # the 00:00 line also says what the intro is about ("00:00 – Intro – Topics ...")
 }
+
+INTRO_SUMMARY_CHARS = 150
+
+
+def intro_summary_on(form: dict) -> bool:
+    f = normalize_form(form)
+    return bool(f["chapters"] and f["intro_summary"])
+
+
+def intro_rule(form: dict | None = None) -> str:
+    """What the AI is told about the 00:00 line's summary (the main prompt, the helper and the AI chat text)."""
+    return ("the hosts' opening, from the start until the first entry: the topics, announcements and plans for "
+            f"the show they talk about, in up to about {INTRO_SUMMARY_CHARS} characters. Leave out waiting for "
+            "the stream to start, audio checks and greetings. Always write one, even for a short intro.")
+
+
+def intro_line(form: dict, summary: str = "") -> str:
+    """The 00:00 chapter line, with the intro's summary when there is one."""
+    f = normalize_form(form)
+    sep = f" {f['separator']} "
+    line = f"00:00{sep}{f['chapter_intro'].strip() or 'Intro'}"
+    summary = " ".join(str(summary or "").split()).strip(" .")
+    return line + (sep + summary[0].upper() + summary[1:] if summary else "")
+
+
+def add_intro_summary(text: str, form: dict, summary: str) -> str:
+    """Give a result's plain 00:00 line (no summary yet) this summary. Anything else is left as it is."""
+    f = normalize_form(form)
+    plain = re.compile(r"^00:00(?::00)?\s*" + re.escape(f["separator"]) + r"\s*"
+                       + re.escape(f["chapter_intro"].strip() or "Intro") + r"\s*$")
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if plain.match(line.strip()):
+            lines[i] = intro_line(f, summary)
+            return "\n".join(lines) + ("\n" if text.endswith("\n") else "")
+    return text
 
 # Extra calls (Run page switch): a second, separate search for long conversations that aren't what "find" asks for,
 # e.g. a friendly caller the host kept on for a long time. The main search and its instructions are unchanged.
@@ -107,7 +144,7 @@ def validate_form(form: dict) -> list[str]:
 def extra_form(form: dict, minutes: float) -> dict:
     """The form for the extra-calls search: every long conversation, with the same name and summary columns."""
     f = normalize_form(form)
-    f.update(find=EXTRA_FIND, ignore=EXTRA_IGNORE, min_minutes=f"{minutes:g}", detail_on=False)
+    f.update(find=EXTRA_FIND, ignore=EXTRA_IGNORE, min_minutes=f"{minutes:g}", detail_on=False, intro_summary=False)
     return f
 
 
@@ -224,6 +261,9 @@ def build_chat_extras(form: dict, extra_minutes: float = 0, extra_tag: str = "",
         ]
     if not parts:
         return ""
+    if host_minutes > 0 and intro_summary_on(f):
+        parts += ["Host segments that start before the first caller or guest entry are part of the intro: don't "
+                  "list them on their own lines; put their topics in the 00:00 line's summary instead.", ""]
     return "\n".join(["EXTRA STEPS (do these too, in the same answer)", "", *parts,
                       "These extra lines have their own minimum lengths (above), not the one in the task. Put "
                       "everything in one list in time order, in the output format above."]) + "\n"
@@ -279,8 +319,9 @@ def build_prompt(form: dict) -> str:
     if header:
         lines += [header, ""]
     intro = f["chapter_intro"].strip() or "Intro"
+    with_summary = intro_summary_on(f)
     if f["chapters"]:
-        lines.append(f"00:00{sep}{intro}")
+        lines.append(f"00:00{sep}{intro}" + (f"{sep}Intro summary" if with_summary else ""))
         if f["blank_between"]:
             lines.append("")
     lines.append(sep.join(row))
@@ -295,7 +336,10 @@ def build_prompt(form: dict) -> str:
         lines.append("- A segment's length runs from when the person is introduced or joins until they leave; it "
                      "doesn't include the hosts' talk afterwards or run up to the next segment.")
     lines.append("- One continuous conversation with a person is one entry, even if the hosts talk in between.")
-    if f["chapters"]:
+    if with_summary:
+        lines.append(f'- The very first entry must be the line "00:00{sep}{intro}{sep}" followed by a summary of '
+                     + intro_rule(f) + " Every timestamp must be at least 10 seconds after the previous one.")
+    elif f["chapters"]:
         lines.append(f'- The very first entry must be the line "00:00{sep}{intro}" exactly, even if nothing '
                      "qualifies until later. Every timestamp must be at least 10 seconds after the previous one.")
     if use_min:
@@ -349,6 +393,10 @@ def build_data_prompt(form: dict) -> str:
         "- Use timestamps that appear in the transcript, in time order.",
         '- Answer only with JSON: {"segments": [...]} (an empty list if nothing qualifies).',
     ]
+    if intro_summary_on(f):
+        lines[-1] = ('- Answer only with JSON: {"intro": "...", "segments": [...]} (an empty list if nothing '
+                     "qualifies).")
+        lines.insert(lines.index("Rules:") - 1, '- Also return "intro": a summary of ' + intro_rule(f))
     return "\n".join(lines) + "\n"
 
 
@@ -418,17 +466,16 @@ def insert_entries(text: str, form: dict, rows: list[tuple[int, str]]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def render_segments(form: dict, segments: list[dict]) -> str:
+def render_segments(form: dict, segments: list[dict], intro: str = "") -> str:
     """Write tidied segments [{start, end, name, detail, summary}] (seconds) in the format chosen on the Prompt
-    page, the same layout build_prompt() asks the AI for."""
+    page, the same layout build_prompt() asks the AI for. intro: the 00:00 line's summary, if it has one."""
     f = normalize_form(form)
-    sep = f" {f['separator']} "
     gap = "\n\n" if f["blank_between"] else "\n"
     if not segments:
         return "No qualifying segments found.\n"
     entries = []
     if f["chapters"]:
-        entries.append(f"00:00{sep}{f['chapter_intro'].strip() or 'Intro'}")
+        entries.append(intro_line(f, intro if intro_summary_on(f) else ""))
     for seg in segments:
         entries.append(render_row(f, seg))
     out = ""

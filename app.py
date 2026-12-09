@@ -893,6 +893,14 @@ class App(ctk.CTk):
                        "10+ seconds apart.", wrap=700)
         h.grid(row=4, column=0, columnspan=2, sticky="w", pady=(2, 0))
         ui.help_toggle(chf, h).pack(side="left", padx=(4, 0))
+        c = ctk.CTkCheckBox(i, text="Add a short summary of the intro to the 00:00 line (what the hosts talk about "
+                                    "before the first entry)", variable=self.fv["intro_summary"], font=ui.font(14))
+        c.grid(row=5, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        fw.append(c)
+        ui.hint(i, "For example: 00:00 – Intro – New topics, break-time topic voting, bingo and caller rating. "
+                   "With Host segments on, a host segment before the first caller goes into this summary instead of "
+                   "its own line. Long names get cut off on the progress bar, but show in full in the description.",
+                wrap=700).grid(row=6, column=0, columnspan=2, sticky="w", pady=(2, 0))
 
         # preview
         o, i, self._open_preview = ui.section(

@@ -606,7 +606,8 @@ def clip_rows(text: str, video_id: str = "", duration: Optional[float] = None) -
 
     End = start + the '~X minutes' length when the line has one, else the next segment's start (or the end of
     the stream). The 00:00 chapter line is left out."""
-    entries = [(s, rest) for s, rest in result_entries(text) if not (s == 0 and len(rest) < 40)]
+    entries = [(s, rest) for s, rest in result_entries(text)
+               if not (s == 0 and (len(rest) < 40 or not _LENGTH_RE.search(rest)))]  # the 00:00 chapter line
     rows = []
     for i, (start, rest) in enumerate(entries):
         nxt = entries[i + 1][0] if i + 1 < len(entries) else (int(duration) if duration else None)
@@ -981,7 +982,8 @@ SEGMENT_SCHEMA = {
     "type": "OBJECT",
     "properties": {"segments": {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {
         "start": {"type": "STRING"}, "end": {"type": "STRING"}, "name": {"type": "STRING"},
-        "detail": {"type": "STRING"}, "summary": {"type": "STRING"}}, "required": ["start", "end", "name"]}}},
+        "detail": {"type": "STRING"}, "summary": {"type": "STRING"}}, "required": ["start", "end", "name"]}},
+        "intro": {"type": "STRING"}},  # the 00:00 line's summary, when the Prompt page asks for one
     "required": ["segments"],
 }
 HOST_SCHEMA = {
@@ -1070,6 +1072,9 @@ def summary_fields(text: str, form: dict) -> list[tuple[int, str, str]]:
         if not RESULT_TS_RE.match(line.strip()) or sep not in line or any(e in line for e in pb.AWARD_EMOJI):
             continue
         fields = line.split(sep)
+        if f["chapters"] and fields[0].strip() in ("00:00", "00:00:00") and \
+                fields[1].strip() == (f["chapter_intro"].strip() or "Intro"):
+            continue  # the 00:00 line, even with the intro's summary on it
         if len(fields) < 3 or (f["length_on"] and not fields[-2].strip().startswith("Length")):
             continue  # e.g. "00:00 – Intro", or a line not in the chosen layout
         about = [x.strip() for x in fields[1:-1] if not x.strip().startswith("Length")]
@@ -1142,6 +1147,20 @@ def free_time(start: int, taken: list[int]) -> int:
     while any(abs(t - x) < 10 for x in taken):
         t += 10
     return t
+
+
+def parse_intro(text: Optional[str]) -> str:
+    """The "intro" summary in Gemini's JSON answer, or "" if there's none."""
+    t = (text or "").strip()
+    if t.startswith("```"):
+        t = t.strip("`")
+        t = t[t.find("\n") + 1:] if "\n" in t else t
+    try:
+        obj = json.loads(t)
+    except ValueError:
+        return ""
+    v = obj.get("intro") if isinstance(obj, dict) else ""
+    return " ".join(v.split()) if isinstance(v, str) else ""
 
 
 def parse_segments(text: str) -> Optional[list[dict]]:
@@ -1506,6 +1525,7 @@ class Runner:
         self._model = cfg.model  # can change during the run when a model is busy or out of today's requests
         self._switches = 0  # models switched to because of "busy", for the current stream
         self._busy_now: set = set()  # models that stayed busy for the current stream
+        self._intro = ""  # the Flash-Lite helper's summary for the 00:00 line (Prompt page: summarize the intro)
         self._lite_only = False  # inside an add-on step: only Flash-Lite models, and a recent "busy" doesn't stop it
         self._out: set = set()  # models that ran out of today's requests during this run
         self._ask_problem = ask_problem  # (kind, model, alternatives) -> (choice, model); None = nobody to ask
@@ -2441,10 +2461,12 @@ class Runner:
         repair_hour_typos(segs, lines, duration)
         segs = [x for x in tidy_segments(segs, mins, duration, merge_gap=0) if x.get("end") is not None]
         segs = new_extra_calls(segs, text)
+        before = len(segs)
+        segs, text = self._fold_into_intro(segs, text)
         results = [r for r in merge_results([r for x in found for r in x[1]])
                    if not duration or r["start"] < duration]
         if not segs and not results:
-            self.log("  no host segments or results found.")
+            self.log("  no host segments or results found" + (" after the intro." if before else "."))
             return text
         rows = [(x["start"], pb.render_row(self.cfg.form, {**x, "name": x.get("name") or "Host"},
                                            tag=x.get("detail") or "Host segment")) for x in segs]
@@ -2458,6 +2480,28 @@ class Runner:
         for _t, line in sorted(rows):
             self.log(f"    {line}")
         return pb.insert_entries(text, self.cfg.form, rows)
+
+    def _fold_into_intro(self, segs: list[dict], text: str) -> tuple[list[dict], str]:
+        """With the intro summarized (Prompt page), host segments that start before the first caller or guest are
+        part of the intro: they aren't listed on their own, and if the 00:00 line has no summary yet, their topics
+        become it. -> (the host segments still to list, the result)."""
+        import prompt_builder as pb
+
+        if not pb.intro_summary_on(self.cfg.form):
+            return segs, text
+        starts = [t for t, _ in result_entries(text) if t > 0]
+        if not starts:
+            return segs, text  # no callers at all: nothing marks where the intro ends
+        first = min(starts)
+        early = [x for x in segs if x["start"] < first]
+        if not early:
+            return segs, text
+        topics = "; ".join(x["summary"].strip(" .") for x in early if (x.get("summary") or "").strip())
+        new = pb.add_intro_summary(text, self.cfg.form, topics) if topics else text
+        self.log(f"  {len(early)} host segment(s) before the first caller at {fmt_ts(first)} are part of the intro, "
+                 "so they aren't listed on their own" + ("; the 00:00 line now names their topics." if new != text
+                                                          else " (the 00:00 line's summary covers them)."))
+        return [x for x in segs if x["start"] >= first], new
 
     def _helper_applies(self, model: str) -> bool:
         return self.cfg.form is not None and self.cfg.lite_helper and is_lite_model(model)
@@ -2608,6 +2652,7 @@ class Runner:
 
         c = self.cfg
         system = build_system_prompt(pb.build_data_prompt(c.form), c.min_segment_minutes)
+        self._intro = ""
         lines = transcript.splitlines()
         parts = split_transcript_parts(lines) if is_lite_model(self._model) else [lines]
         if len(parts) > 1:
@@ -2633,7 +2678,9 @@ class Runner:
         tidy = tidy_segments(segs, c.min_segment_minutes, duration)
         if len(tidy) != len(segs):
             self.log(f"  after merging split calls and applying the minimum length: {len(tidy)}.")
-        return pb.render_segments(c.form, tidy)
+        if pb.intro_summary_on(c.form) and not self._intro:
+            self.log("  the model gave no summary for the intro, so the 00:00 line is the plain one.", "warn")
+        return pb.render_segments(c.form, tidy, self._intro)
 
     def _helper_part(self, system: str, lines: list[str], i: int, n: int):
         """The helper's two requests (find, then check) for one part of the transcript. -> segments, None if a
@@ -2657,6 +2704,8 @@ class Runner:
         segs = parse_segments(first_answer)
         if segs is None:
             return _UNREADABLE
+        if i == 1:  # the intro is at the start of the stream, so only the first part's answer has it
+            self._intro = parse_intro(first_answer) or self._intro
         if not is_lite_model(self._model):
             # switched to a stronger model while busy: it doesn't need the extra checking request
             self.log(f"{tag}found {len(segs)} segment(s) (with {self._model}).")
@@ -2674,6 +2723,8 @@ class Runner:
         if checked is None:
             self.log(f"{tag}the checking step didn't work out; using the first list.", "warn")
             return segs
+        if i == 1:
+            self._intro = parse_intro(second) or self._intro
         self.log(f"{tag}after checking: {len(checked)} segment(s).")
         return checked
 
