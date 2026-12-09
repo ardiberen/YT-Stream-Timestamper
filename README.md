@@ -25,7 +25,7 @@ Because the app is new and free, it isn't "code-signed" (that costs money each y
 - Browser says the file "isn't commonly downloaded": choose **Keep** (or **Keep anyway**).
 - Blue "Windows protected your PC" box: click **More info** → **Run anyway**.
 
-Only do this for the file from the link above, and never turn off your antivirus. [Why the warnings happen, and how to check the file](docs/SAFETY.md).
+Only do this for the file from the link above, and never turn off your antivirus. [Why the warnings happen, and how to check the file](docs/SAFETY.md). Free code signing through SignPath Foundation has been applied for: see the [code signing policy](docs/CODE-SIGNING.md).
 
 ## First-time setup
 
