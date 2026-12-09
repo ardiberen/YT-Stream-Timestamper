@@ -2118,6 +2118,19 @@ class OverlapWarningTests(unittest.TestCase):
         ok = "00:00 – Intro\n02:23:34 – Kaya – Length: ~30 minutes\n02:54:54 – Steven – Length: ~16 minutes\n"
         self.assertFalse(any("runs past" in w for w in core.check_result(ok)))
 
+    def test_warning_says_what_length_a_panel_guest_would_get(self):
+        text = ("00:00 – Intro\n03:32:09 – Joel – Non-debate – Length: ~73 minutes\n"
+                "03:38:29 – Senior – Length: ~12 minutes\n")
+        w = [x for x in core.check_result(text) if "runs past" in x]
+        self.assertEqual(len(w), 1)
+        self.assertIn("panel", w[0])
+        self.assertIn("~6 minutes", w[0])
+
+    def test_both_prompts_say_entries_never_overlap(self):
+        form = dict(pb.DEFAULT_FORM, find="a caller is on", length_on=True)
+        self.assertIn("Entries never overlap", pb.build_prompt(form))
+        self.assertIn("segments never overlap", pb.build_data_prompt(form))
+
     def test_the_helper_never_moves_calls_because_of_an_overlap(self):
         self.assertFalse(hasattr(core, "repair_overlaps"))
 

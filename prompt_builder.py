@@ -335,6 +335,9 @@ def build_prompt(form: dict) -> str:
     if f["length_on"]:
         lines.append("- A segment's length runs from when the person is introduced or joins until they leave; it "
                      "doesn't include the hosts' talk afterwards or run up to the next segment.")
+        lines.append("- Entries never overlap. If someone stays on (for example on a panel) after the next person is "
+                     "brought on, their length ends where the next entry starts; don't give one entry for their "
+                     "whole time on the stream.")
     lines.append("- One continuous conversation with a person is one entry, even if the hosts talk in between.")
     if with_summary:
         lines.append(f'- The very first entry must be the line "00:00{sep}{intro}{sep}" followed by a summary of '
@@ -374,7 +377,9 @@ def build_data_prompt(form: dict) -> str:
         "For each segment return:",
         "- start: when it begins (HH:MM:SS), i.e. when the person is introduced or joins.",
         "- end: when it ends (HH:MM:SS), i.e. when that person leaves, hangs up or the conversation with them "
-        "clearly ends. Do NOT include the hosts' talk after they leave, and do not use the next segment's start.",
+        "clearly ends. Do NOT include the hosts' talk after they leave, and do not use the next segment's start. "
+        "If they stay on (for example on a panel) after the next person is brought on, end it where that "
+        "person's segment starts: segments never overlap.",
         "- name: the person's name or handle as said in the stream (empty if never said).",
     ]
     if f["detail_on"]:
