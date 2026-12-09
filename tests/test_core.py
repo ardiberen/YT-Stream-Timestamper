@@ -1818,6 +1818,38 @@ class HostSegmentsTests(ExtraCallsTests):
         self.assertEqual(core.free_time(100, [95, 105]), 120)
         self.assertEqual(core.free_time(100, [80]), 100)
 
+    def test_host_segments_before_the_first_caller_go_into_the_intro(self):
+        early = {"segments": [
+            {"start": "00:04:33", "end": "00:13:30", "host": "John", "type": "Announcement",
+             "summary": "New topics, break-time topic voting, bingo and caller rating"},
+            {"start": "00:55:00", "end": "01:02:00", "host": "John", "type": "Monologue", "summary": "Fine-tuning"},
+        ], "results": []}
+        form = {**self.FORM, "intro_summary": True}
+        sm, _ = self.run_with([json.dumps(early)], form=form)
+        text = Path(sm["saved"][0]).read_text(encoding="utf-8")
+        # the main answer had a plain 00:00 line, so the folded segment's topics become its summary
+        self.assertIn("00:00 – Intro – New topics, break-time topic voting, bingo and caller rating\n", text)
+        self.assertNotIn("Announcement", text)
+        self.assertIn("00:55:00 – John – Monologue", text)  # after the first caller: listed as usual
+        self.assertTrue(any("part of the intro" in m for _, m in self.logs), self.logs)
+
+    def test_intro_that_already_has_a_summary_is_kept(self):
+        early = {"segments": [{"start": "00:04:33", "end": "00:11:30", "host": "John", "type": "Announcement",
+                               "summary": "Bingo"}], "results": []}
+        self.MAIN = self.MAIN.replace("00:00 – Intro", "00:00 – Intro – Show plans and bingo")
+        sm, _ = self.run_with([json.dumps(early)], form={**self.FORM, "intro_summary": True})
+        text = Path(sm["saved"][0]).read_text(encoding="utf-8")
+        self.assertIn("00:00 – Intro – Show plans and bingo\n", text)
+        self.assertNotIn("Announcement", text)
+
+    def test_without_the_intro_summary_early_host_segments_stay(self):
+        early = {"segments": [{"start": "00:04:33", "end": "00:11:30", "host": "John", "type": "Announcement",
+                               "summary": "Bingo"}], "results": []}
+        sm, _ = self.run_with([json.dumps(early)])
+        text = Path(sm["saved"][0]).read_text(encoding="utf-8")
+        self.assertIn("00:00 – Intro\n", text)
+        self.assertIn("00:04:33 – John – Announcement", text)
+
     def test_off_means_no_extra_request(self):
         sm, sent = self.run_with([], host_segments=False)
         self.assertEqual((sm["done"], sent), (1, []))
@@ -1949,6 +1981,28 @@ class LiteHelperTests(unittest.TestCase):
         self.assertIn("Never split one call", p)
         self.assertIn("{min_minutes}", p)
 
+    def test_intro_summary_prompts(self):
+        on = {**self.FORM, "intro_summary": True}
+        self.assertIn('"00:00 – Intro" exactly', pb.build_prompt(self.FORM))  # off: unchanged
+        self.assertNotIn('"intro"', pb.build_data_prompt(self.FORM))
+        p = pb.build_prompt(on)
+        self.assertIn("00:00 – Intro – Intro summary", p)
+        self.assertIn("up to about 150 characters", p)
+        self.assertIn("Always write one", p)
+        self.assertIn('{"intro": "...", "segments": [...]}', pb.build_data_prompt(on))
+        self.assertNotIn('"intro"', pb.build_data_prompt(pb.extra_form(on, 8)))  # the extra calls search
+        self.assertNotIn("Intro summary", pb.build_prompt({**on, "chapters": False}))
+        self.assertIn("part of the intro", pb.build_chat_extras(on, host_minutes=4))
+        self.assertNotIn("part of the intro", pb.build_chat_extras(self.FORM, host_minutes=4))
+        self.assertEqual(core.parse_intro('{"intro": " Show  news ", "segments": []}'), "Show news")
+        self.assertEqual(core.parse_intro("not json"), "")
+        self.assertEqual(pb.add_intro_summary("00:00 – Intro – Old\n", on, "New"), "00:00 – Intro – Old\n")
+
+    def test_intro_line_is_not_a_summary_to_shorten(self):
+        f = {**self.FORM, "length_on": False, "intro_summary": True}
+        text = "00:00 – Intro – Show news and plans\n00:12:00 – Ann – Christian – She argues A.\n"
+        self.assertEqual([x[0] for x in core.summary_fields(text, f)], [1])
+
 
 class LiteHelperRunTests(FakeRunTests):
     def make_lite(self, answers, **kw):
@@ -1980,6 +2034,18 @@ class LiteHelperRunTests(FakeRunTests):
         self.assertIn("02:22:30 – Kaya – Jewish – Length: ~30 minutes", text)
         self.assertEqual(text.count("Kaya"), 1)
         self.assertEqual(self.calls, [])  # the normal text prompt wasn't used
+
+    def test_intro_summary_from_the_data_answer(self):
+        first = json.dumps({"intro": "new topics, break-time topic voting.", **LiteHelperTests.LITE})
+        checked = json.dumps({"intro": "New topics, break-time topic voting, bingo and caller rating",
+                              "segments": LiteHelperTests.LITE["segments"][:3]})
+        r, sent = self.make_lite([first, checked])
+        r.cfg.form = {**LiteHelperTests.FORM, "intro_summary": True}
+        sm = r.run()
+        text = Path(sm["saved"][0]).read_text(encoding="utf-8")
+        self.assertIn("00:00 – Intro – New topics, break-time topic voting, bingo and caller rating\n", text)
+        self.assertEqual(core.check_result(text, 4 * 3600), [])
+        self.assertEqual(core.clip_rows(text)[0]["start"], "00:27:58")  # the 00:00 line isn't a clip
 
     def test_check_step_failing_keeps_the_first_list(self):
         r, sent = self.make_lite([json.dumps(LiteHelperTests.LITE), "not json"])

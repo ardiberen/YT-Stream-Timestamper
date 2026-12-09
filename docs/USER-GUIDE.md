@@ -15,7 +15,7 @@ Everything the app can do, page by page. New here? Start with the [README](../RE
 
 ## The pages
 
-- **Prompt:** what the AI looks for and how each line looks. Pick a preset, describe what to find and what to skip, set a minimum length, and choose which columns each line has (name, a detail like "Stance", length, one-line summary). **Save as my preset** keeps it; tick **Start with this preset** to load it every time.
+- **Prompt:** what the AI looks for and how each line looks. Pick a preset, describe what to find and what to skip, set a minimum length, and choose which columns each line has (name, a detail like "Stance", length, one-line summary). Tick **Add a short summary of the intro** to have the 00:00 line say what the hosts talk about before the first entry (`00:00 – Intro – New topics, break-time topic voting, bingo and caller rating`); chapters still work, though a long name is cut off on the video's progress bar. **Save as my preset** keeps it; tick **Start with this preset** to load it every time.
 - **Run:** paste stream, playlist or channel links, or add caption files, then press **Start**. The two boxes next to Stop turn on [Extra calls and Host segments](#extra-calls-and-host-segments).
 - **Results:** read and copy each list. Click any time to open the stream at that moment, or **Save clip list (.csv)** for a spreadsheet with links.
 - **Queue:** streams that were still live or had no captions yet wait here and run on their own once YouTube has captions (checked about once an hour while the app is open). Don't want to wait? Each one has **Transcribe now** (transcribes its audio on your PC, and follows it if it's still live) and **Use a transcript file…** (a transcript or caption file you already have). Either way it then gets timestamps or the AI chat text, whichever is chosen, and leaves the list. Add a channel or playlist to the **Backlog** to work through its old streams a few a day, so free limits last.
@@ -67,7 +67,7 @@ Two boxes next to Stop on the Run page. Each one is a separate Flash-Lite search
   The length and label are in Settings → AI requests. Costs 2 Flash-Lite requests per 2 hours of stream.
 - **Host segments:** what the hosts do on their own for at least 4 minutes: monologues, announcements, news reactions, updates and the end-of-show wrap-up (not tech problems, chat reading, ads, banter, or talk about the caller who just left). The AI names the type:
   `01:02:00 – Jon – Announcement – Length: ~4 minutes – ...`
-  Results announced on the show get their own lines: `⭐ Best callers: ...`, `💀 Worst callers: ...` and `🏆 BINGO WINNER: ... 🏆 – 2nd place: ... – 3rd place: ...`. Costs 1 Flash-Lite request per 90 minutes. Names come from speech, so check viewer handles before posting.
+  Results announced on the show get their own lines: `⭐ Best callers: ...`, `💀 Worst callers: ...` and `🏆 BINGO WINNER: ... 🏆 – 2nd place: ... – 3rd place: ...`. Costs 1 Flash-Lite request per 90 minutes. Names come from speech, so check viewer handles before posting. With the intro summary on (Prompt page), a host segment before the first caller is part of the intro: it isn't listed on its own, and its topics go into the 00:00 line if that has no summary yet.
 
 ## AI models and free limits
 
