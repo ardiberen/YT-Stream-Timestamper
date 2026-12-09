@@ -2,14 +2,23 @@
 
 ## Shipping a change (the owner's standing instruction)
 
-When a change to the app is done, take it all the way to the "publish the release" step without asking:
+The owner approves every change before it goes anywhere. Then Claude does the GitHub steps up to "publish the
+release".
 
-1. Run the tests (`python3 -m pytest tests -q`) and fix anything that fails.
-2. Raise `APP_VERSION` in `version.py`: the last number for fixes, the middle one for new features.
+**Before approval** (local only: no commit, push, pull request or merge):
+
+1. Make the change and run the tests (`python3 -m pytest tests -q`); fix anything that fails.
+2. Raise `APP_VERSION` in `version.py`: the last number for fixes, the middle one for new features. If the current
+   version isn't published as a GitHub release yet, ask whether to fold the change into it instead.
 3. Write `.github/release-notes/v<version>.md` in the style of the earlier ones: a "What's new in <version>"
    heading, short plain-language bullets for users (not developers), and the usual "To update" line at the end.
-4. Commit, push the working branch, open a pull request into `main` and merge it.
-5. Create a **draft** GitHub release: tag `v<version>`, title `v<version>`, target `main`, body = the release
+4. Stop and show the owner, in plain words: what was wrong, what changed, the test result, the new version number
+   and the release notes text. Ask for approval and wait. Nothing is committed until the owner says OK.
+
+**After the owner approves:**
+
+5. Commit, push the working branch, open a pull request into `main`, wait for its checks to pass, and merge it.
+6. Create a **draft** GitHub release: tag `v<version>`, title `v<version>`, target `main`, body = the release
    notes file. Cloud sessions are refused this ("not permitted for this session type"); then skip it.
 
 Stop there. Publishing is the owner's step: it starts `.github/workflows/release.yml`, which builds and attaches

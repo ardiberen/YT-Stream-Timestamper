@@ -583,7 +583,9 @@ def check_result(text: str, duration: Optional[float] = None) -> list[str]:
         warnings.append("timestamps are out of order")
     if any(0 <= b - a < 10 for a, b in zip(starts, starts[1:])):
         warnings.append("some timestamps are less than 10 seconds apart (YouTube chapters need 10+)")
-    for (s1, rest1), (s2, rest2) in zip(entries, entries[1:]):
+    # the bingo and best/worst caller lines are moments inside a segment (usually the wrap-up), not segments
+    segments = [(s, rest) for s, rest in entries if not is_award_line(rest)]
+    for (s1, rest1), (s2, rest2) in zip(segments, segments[1:]):
         m = _LENGTH_RE.search(rest1)
         if m and s2 > s1 and s1 + float(m.group(1)) * 60 > s2 + 120:
             warnings.append(f"the segment at {fmt_ts(s1)} (~{m.group(1)} minutes) runs past the next one at "
@@ -601,6 +603,14 @@ def check_result(text: str, duration: Optional[float] = None) -> list[str]:
 
 
 _LENGTH_RE = re.compile(r"~?\s*(\d+(?:\.\d+)?)\s*min", re.I)
+_AWARD_WORDS_RE = re.compile(r"^\W*(bingo winner|best callers?|worst callers?)\b", re.I)
+
+
+def is_award_line(rest: str) -> bool:
+    """A results line (bingo winner, best or worst callers): the text after the timestamp."""
+    import prompt_builder as pb
+
+    return rest.lstrip().startswith(pb.AWARD_EMOJI) or bool(_AWARD_WORDS_RE.match(rest))
 
 
 def clip_rows(text: str, video_id: str = "", duration: Optional[float] = None) -> list[dict]:
