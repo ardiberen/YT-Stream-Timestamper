@@ -2126,6 +2126,24 @@ class OverlapWarningTests(unittest.TestCase):
         self.assertIn("panel", w[0])
         self.assertIn("~6 minutes", w[0])
 
+    def test_bingo_and_caller_ratings_inside_the_wrap_up_are_not_overlaps(self):
+        text = ("00:00 – Intro\n09:21:00 – God Is Great – Length: ~5 minutes\n"
+                "09:58:17 – John – Wrap-up – Length: ~5 minutes – Bingo results, caller leaderboard\n"
+                "09:59:34 – 🏆 BINGO WINNER: Ardibran 🏆 – 2nd place: How 70\n"
+                "09:59:53 – ⭐ Best callers: Fish, Joel Reads Bible\n"
+                "10:00:15 – 💀 Worst callers: Smoke Roach, George\n")
+        self.assertFalse(any("runs past" in w for w in core.check_result(text)))
+        plain = text.replace("🏆 ", "").replace("⭐ ", "").replace("💀 ", "")  # a chat that drops the emoji
+        self.assertFalse(any("runs past" in w for w in core.check_result(plain)))
+
+    def test_a_segment_running_past_a_later_segment_still_warns_across_award_lines(self):
+        text = ("00:00 – Intro\n09:50:00 – Fish – Length: ~20 minutes\n"
+                "09:55:00 – ⭐ Best callers: Fish\n09:58:00 – John – Wrap-up – Length: ~3 minutes\n")
+        self.assertTrue(any("runs past the next one at 09:58:00" in w for w in core.check_result(text)))
+
+    def test_chat_text_says_results_lines_dont_shorten_the_wrap_up(self):
+        self.assertIn("keeps its full length", pb.build_chat_extras(dict(pb.DEFAULT_FORM), host_minutes=3))
+
     def test_both_prompts_say_entries_never_overlap(self):
         form = dict(pb.DEFAULT_FORM, find="a caller is on", length_on=True)
         self.assertIn("Entries never overlap", pb.build_prompt(form))

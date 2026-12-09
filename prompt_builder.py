@@ -255,7 +255,8 @@ def build_chat_extras(form: dict, extra_minutes: float = 0, extra_tag: str = "",
             _pattern(row),
             "",
             "RESULTS ANNOUNCED ON THE SHOW: only if they really happen (usually near the end), each on its own line at "
-            "the time it's announced, names as said (viewer handles as close as you can), in order:",
+            "the time it's announced, names as said (viewer handles as close as you can), in order. These lines are "
+            "moments, not segments: a segment they fall inside (such as the wrap-up) keeps its full length:",
             *[_pattern(x) for x in (bingo, best, worst)],
             "",
         ]
