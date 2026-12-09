@@ -587,7 +587,9 @@ def check_result(text: str, duration: Optional[float] = None) -> list[str]:
         m = _LENGTH_RE.search(rest1)
         if m and s2 > s1 and s1 + float(m.group(1)) * 60 > s2 + 120:
             warnings.append(f"the segment at {fmt_ts(s1)} (~{m.group(1)} minutes) runs past the next one at "
-                            f"{fmt_ts(s2)}; one of those times or lengths is probably off")
+                            f"{fmt_ts(s2)}; one of those times or lengths is probably off. If that person stayed "
+                            f"on (say on a panel) while the next one was on, change it to "
+                            f"~{max(1, round((s2 - s1) / 60))} minutes")
     if duration and max(starts) > duration:
         warnings.append(f"a timestamp is past the end of the stream ({fmt_ts(int(duration))})")
     if starts[0] == 0 and len(entries) < 3:
