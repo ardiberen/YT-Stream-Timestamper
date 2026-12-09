@@ -1,6 +1,8 @@
 """Turns the Prompt tab's guided form into the instruction text sent to Gemini. No GUI code."""
 from __future__ import annotations
 
+import re
+
 BUILTIN_PREFIX = "Built-in: "
 SEPARATORS = ["–", "-", "|"]
 
@@ -113,6 +115,19 @@ def extra_form(form: dict, minutes: float) -> dict:
 # A separate search for what the hosts do on their own (monologues, announcements, the end-of-show wrap-up) and for
 # results announced on the show (bingo winners, best and worst callers). The main search is unchanged.
 
+HOST_KINDS = [
+    "a prepared monologue, rant or argument on a topic",
+    "an announcement about the show or channel (schedule changes, events, upcoming debates or guests, new projects)",
+    "a reaction to news or a clip",
+    "a serious personal or community update",
+    "the end-of-show wrap-up (looking back on the show, its callers and its results)",
+]
+HOST_SKIP = ("Do NOT list: the hosts talking about the caller who just left (commentary after a call), tech problems, "
+             "audio checks and setup, waiting for or screening callers, reading chat or super chats and thanking "
+             "donors, ads and sponsor reads, small talk and banter between calls, intros and sign-offs.")
+HOST_TYPES = "one or two words, e.g. Monologue, Announcement, News, Update, Wrap-up"
+
+
 def build_host_prompt(form: dict) -> str:
     f = normalize_form(form)
     show, desc = f["show"].strip(), f["description"].strip()
@@ -126,19 +141,11 @@ def build_host_prompt(form: dict) -> str:
         "",
         "1. HOST SEGMENTS: stretches of at least {min_minutes} minutes where one of the hosts talks on their own, "
         "with no caller or guest on, about something that stands on its own:",
-        "- a prepared monologue, rant or argument on a topic",
-        "- an announcement about the show or channel (schedule changes, events, upcoming debates or guests, new "
-        "projects)",
-        "- a reaction to news or a clip",
-        "- a serious personal or community update",
-        "- the end-of-show wrap-up (looking back on the show, its callers and its results)",
-        "Do NOT list: the hosts talking about the caller who just left (commentary after a call), tech problems, "
-        "audio checks and setup, waiting for or screening callers, reading chat or super chats and thanking donors, "
-        "ads and sponsor reads, small talk and banter between calls, intros and sign-offs.",
+        *[f"- {x}" for x in HOST_KINDS],
+        HOST_SKIP,
         "For each: start (HH:MM:SS, when it begins), end (HH:MM:SS, when the host moves on to something else or a "
-        "caller joins), host (the host's name if it's said, else empty), type (one or two words, e.g. Monologue, "
-        "Announcement, News, Update, Wrap-up), summary (a few words naming the topics, without \"the host talks "
-        "about\").",
+        f"caller joins), host (the host's name if it's said, else empty), type ({HOST_TYPES}), summary (a few words "
+        "naming the topics, without \"the host talks about\").",
         "",
         "2. RESULTS ANNOUNCED ON THE SHOW, only if they really happen (usually near the end):",
         "- bingo: the winners of the show's bingo game, in order: the winner, then 2nd place, then 3rd place (as "
@@ -169,6 +176,57 @@ def render_award(form: dict, start: int, kind: str, names: list[str]) -> str:
         icon = "⭐" if kind == "best" else "💀"
         parts = [f"{icon} {word} caller{'s' if len(names) > 1 else ''}: {', '.join(names)}"]
     return ts + sep + sep.join(parts)
+
+
+# ---------------------------------------------------------------- AI chat (copy and paste): the extra steps in words
+# With Gemini, extra calls and host segments are separate searches whose answers the app puts into the list. A chat
+# gets them as more instructions in the same text and writes one list, laid out the way the app would lay it out.
+
+def _pattern(line: str) -> str:
+    """An example line made by the app -> the same line as a pattern ("HH:MM:SS", "~X minutes")."""
+    return re.sub(r"^00:00:00", "HH:MM:SS", line).replace("~10 minutes", "~X minutes")
+
+
+def build_chat_extras(form: dict, extra_minutes: float = 0, extra_tag: str = "", host_minutes: float = 0) -> str:
+    """Instructions for the extra steps that are on (minutes > 0), to follow the main instructions in a text for an
+    AI chat. Empty if none are on."""
+    f = normalize_form(form)
+    parts = []
+    if extra_minutes > 0:
+        row = render_row(f, {"start": 0, "end": 600, "name": "Name", "summary": "One-line summary"},
+                         tag=extra_tag or "Non-debate")
+        parts += [
+            f"EXTRA CALLS: also list every other conversation of at least {extra_minutes:g} minutes where a caller or "
+            "guest talks with the host and that isn't an entry already, even if it isn't what the task above asks "
+            "for (for example a friendly caller the host kept on for a long time). Lay each one out like this, "
+            "with the label exactly as shown:",
+            _pattern(row),
+            "",
+        ]
+    if host_minutes > 0:
+        row = render_row(f, {"start": 0, "end": 600, "name": "Host name", "summary": "Topics"}, tag="Type")
+        bingo = render_award(f, 0, "bingo", ["Name", "Name", "Name"])
+        best = render_award(f, 0, "best", ["Name", "Name"])
+        worst = render_award(f, 0, "worst", ["Name", "Name"])
+        parts += [
+            f"HOST SEGMENTS: also list stretches of at least {host_minutes:g} minutes where one of the hosts talks on "
+            "their own, with no caller or guest on, about something that stands on its own:",
+            *[f"- {x}" for x in HOST_KINDS],
+            HOST_SKIP,
+            "Lay each one out like this (Type is " + HOST_TYPES + "; Topics is a few words naming the topics; the "
+            "length runs until the host moves on to something else or a caller joins):",
+            _pattern(row),
+            "",
+            "RESULTS ANNOUNCED ON THE SHOW: only if they really happen (usually near the end), each on its own line at "
+            "the time it's announced, names as said (viewer handles as close as you can), in order:",
+            *[_pattern(x) for x in (bingo, best, worst)],
+            "",
+        ]
+    if not parts:
+        return ""
+    return "\n".join(["EXTRA STEPS (do these too, in the same answer)", "", *parts,
+                      "These extra lines have their own minimum lengths (above), not the one in the task. Put "
+                      "everything in one list in time order, in the output format above."]) + "\n"
 
 
 def build_prompt(form: dict) -> str:

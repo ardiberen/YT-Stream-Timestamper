@@ -2205,6 +2205,31 @@ class AiChatByHandRunTests(FakeRunTests):
         self.assertIsNone(core.find_existing_output(self.tmp.name, "aaaaaaaaaaa"))
 
 
+    def test_text_for_the_chat_includes_extra_steps(self):
+        r = self.make("aaaaaaaaaaa", by_hand=True, form=TopicSummaryTests.FORM)
+        r.cfg.api_key = r.cfg.model = ""
+        r.cfg.extra_calls, r.cfg.extra_minutes, r.cfg.extra_tag = True, 8, "Non-debate"
+        r.cfg.host_segments, r.cfg.host_minutes = True, 15
+        sm = r.run()
+        text = Path(sm["packages"][0]).read_text(encoding="utf-8")
+        self.assertEqual(self.calls, [])
+        self.assertIn("EXTRA CALLS: also list every other conversation of at least 8 minutes", text)
+        self.assertIn("– Non-debate – Length: ~X minutes", text)
+        self.assertIn("HOST SEGMENTS: also list stretches of at least 15 minutes", text)
+        self.assertIn("BINGO WINNER", text)
+        # the extra steps come after the main instructions and before the closing reminder
+        self.assertLess(text.index("INSTRUCTIONS"), text.index("EXTRA STEPS"))
+        self.assertLess(text.index("EXTRA STEPS"), text.index("Read the whole transcript"))
+        self.assertTrue(any("includes extra calls and host segments" in m for _, m in self.logs), self.logs)
+
+    def test_text_for_the_chat_without_extra_steps(self):
+        r = self.make("aaaaaaaaaaa", by_hand=True, form=TopicSummaryTests.FORM)
+        r.cfg.api_key = r.cfg.model = ""
+        r.cfg.extra_calls = r.cfg.host_segments = False
+        text = Path(r.run()["packages"][0]).read_text(encoding="utf-8")
+        self.assertNotIn("EXTRA STEPS", text)
+
+
 class TopicSummaryRunTests(FakeRunTests):
     def run_with(self, rewrite, **kw):
         core.generate = lambda key, model, system, transcript: RESULT

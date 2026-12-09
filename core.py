@@ -728,7 +728,7 @@ TOPIC_SUMMARY_RULE = ("One-line summaries: name only the main topics or claims o
 
 
 def build_package(system: str, transcript: str, title: str = "", duration: Optional[float] = None,
-                  topic_rule: bool = False) -> str:
+                  topic_rule: bool = False, extras: str = "") -> str:
     """Everything a chatbot needs to make the timestamps, as one text to paste: the transcript first, then the
     same instructions Gemini gets (long material first and the question last is how chat models read best)."""
     head = []
@@ -742,6 +742,8 @@ def build_package(system: str, transcript: str, title: str = "", duration: Optio
         "<<<TRANSCRIPT\n" + transcript.strip() + "\nTRANSCRIPT>>>",
         "INSTRUCTIONS\n\n" + system.strip(),
     ]
+    if extras.strip():
+        parts.append(extras.strip())
     if topic_rule:
         parts.append(TOPIC_SUMMARY_RULE)
     parts.append("Read the whole transcript before answering: segments in the middle of a long stream matter as "
@@ -1781,13 +1783,25 @@ class Runner:
         c = self.cfg
         f = c.form
         topic_rule = bool(f is not None and c.topic_summaries and f.get("summary_on", True))
+        extras = ""
+        if f is not None:
+            import prompt_builder as pb
+
+            extras = pb.build_chat_extras(f, c.extra_minutes if c.extra_calls else 0, c.extra_tag,
+                                          c.host_minutes if c.host_segments else 0)
+        elif c.extra_calls or c.host_segments:
+            self.log("Extra calls and host segments need the guided Prompt form (not a hand-edited prompt), so the "
+                     "text for the AI chat has the main list only.", "warn")
         text = build_package(build_system_prompt(c.prompt, c.min_segment_minutes), transcript, title, duration,
-                             topic_rule)
+                             topic_rule, extras)
         path = out_path.with_name(out_path.stem + PACKAGE_SUFFIX)
         path.write_text(text, encoding="utf-8")
         self.packages.append(str(path))
-        self.log(f"Ready for the AI chat: {path.name} (about {package_tokens(text):,} tokens). Open the Results "
-                 "page to copy it.", "ok")
+        steps = [x for x, on in (("extra calls", "EXTRA CALLS:" in extras), ("host segments", "HOST SEGMENTS:" in
+                                                                              extras)) if on]
+        self.log(f"Ready for the AI chat: {path.name} (about {package_tokens(text):,} tokens"
+                 + (f"; includes {' and '.join(steps)}" if steps else "") + "). Open the Results page to copy it.",
+                 "ok")
         if package_tokens(text) > PACKAGE_LONG_TOKENS:
             self.log("This one is very long and may be more than the AI chat takes in one message. If it says it's "
                      "too long, raise Settings → AI requests → Merge captions into (e.g. 30 seconds) and run it again.",
