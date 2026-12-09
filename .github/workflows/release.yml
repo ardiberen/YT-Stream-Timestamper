@@ -27,6 +27,10 @@ on:
         type: string
         required: false
         default: ""
+    secrets:
+      SIGNPATH_API_TOKEN:
+        description: "SignPath.io API token for code signing (docs/CODE-SIGNING.md); signing is off without it"
+        required: false
 
 permissions:
   contents: write       # attach files to the release
@@ -119,6 +123,43 @@ jobs:
           $p = Start-Process dist\StreamTimestamper\StreamTimestamper.exe -ArgumentList "--selftest", "$PWD\selftest.txt" -Wait -PassThru
           Get-Content selftest.txt
           if ($p.ExitCode -ne 0) { throw "The built app failed its self-test (see above)" }
+
+      # Code signing (docs/CODE-SIGNING.md). Off until SignPath Foundation approves the project and the repository
+      # variable SIGNPATH_ORGANIZATION_ID is set (Settings -> Secrets and variables -> Actions). Only releases are
+      # signed, never test builds, and each signing request waits for an approver to approve it on SignPath.io.
+      - name: Upload the exe for signing
+        id: unsigned
+        if: vars.SIGNPATH_ORGANIZATION_ID != '' && (github.event_name == 'release' || inputs.tag != '')
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6
+        with:
+          name: unsigned-exe
+          path: dist/StreamTimestamper/StreamTimestamper.exe
+          if-no-files-found: error
+
+      - name: Sign the exe (SignPath, waits for approval)
+        if: steps.unsigned.outcome == 'success'
+        uses: signpath/github-action-submit-signing-request@v3  # pin to a commit once signing is set up
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'YT-Stream-Timestamper' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG || 'initial' }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 14400  # 4 hours for an approver to approve it
+          output-artifact-directory: signed
+
+      - name: Use the signed exe
+        if: steps.unsigned.outcome == 'success'
+        shell: pwsh
+        run: |
+          Copy-Item signed\StreamTimestamper.exe dist\StreamTimestamper\StreamTimestamper.exe -Force
+          $sig = Get-AuthenticodeSignature dist\StreamTimestamper\StreamTimestamper.exe
+          "Signature: $($sig.Status), $($sig.SignerCertificate.Subject)" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          if ($sig.Status -ne "Valid") { throw "The signed exe's signature isn't valid: $($sig.StatusMessage)" }
+          $p = Start-Process dist\StreamTimestamper\StreamTimestamper.exe -ArgumentList "--selftest", "$PWD\selftest2.txt" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content selftest2.txt; throw "The signed exe failed its self-test" }
 
       - name: Zip and checksum
         shell: pwsh

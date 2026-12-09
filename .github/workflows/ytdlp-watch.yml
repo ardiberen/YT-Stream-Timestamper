@@ -105,6 +105,8 @@ jobs:
       tag: v${{ needs.check.outputs.version }}
       ytdlp_version: ${{ needs.check.outputs.ytdlp }}
       notes: ${{ needs.check.outputs.notes }}
+    secrets:
+      SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}  # code signing, once it's set up (docs/CODE-SIGNING.md)
 
   finish:
     needs: [check, build]
