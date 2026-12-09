@@ -472,6 +472,56 @@ def insert_entries(text: str, form: dict, rows: list[tuple[int, str]]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def end_block_heading(tag: str) -> str:
+    return f"{tag.strip() or 'Non-debate'} calls:"
+
+
+def end_block_note(tag: str) -> str:
+    return f"({tag.strip() or 'Non-debate'} calls are listed at the bottom.)"
+
+
+def group_tagged_at_end(text: str, form: dict, tag: str) -> str:
+    """Move the entries labelled with this tag (the extra calls) out of the time-ordered list into their own block
+    at the end, under "<tag> calls:", and add a note under the title line that they're there. The rest keeps its
+    order and spacing; a closing period stays last. Text without such entries, or already grouped, is unchanged."""
+    f = normalize_form(form)
+    tag = tag.strip() or "Non-debate"
+    sep = f" {f['separator']} "
+    heading, note = end_block_heading(tag), end_block_note(tag)
+    lines = text.rstrip("\n").splitlines()
+    if any(x.strip() == heading for x in lines):
+        return text
+    ts = re.compile(r"^(?:\d{1,2}:)?\d{1,2}:\d{2}(?![\d:])")
+    moved = [i for i, x in enumerate(lines) if ts.match(x.strip()) and sep + tag + sep in x]
+    if not moved:
+        return text
+    block = [lines[i].strip() for i in moved]
+    drop = set(moved)
+    for i in moved:  # the blank line that separated each moved entry from the one before it
+        if i > 0 and not lines[i - 1].strip() and i - 1 not in drop:
+            drop.add(i - 1)
+    keep = [x for i, x in enumerate(lines) if i not in drop]
+    while keep and not keep[-1].strip():
+        keep.pop()
+    tail = []
+    if keep and keep[-1].strip() == ".":  # the closing period goes after the new block
+        keep.pop()
+        while keep and not keep[-1].strip():
+            keep.pop()
+        tail = ["", "", "."]
+    gap = [""] if f["blank_between"] else []
+    out = keep + ["", heading, ""]
+    for j, line in enumerate(block):
+        out += ([*gap, line] if j else [line])
+    out += tail
+    header = f["header"].strip()
+    if header and out and out[0].strip() == header:
+        out.insert(1, note)
+    else:
+        out[0:0] = [note, ""]
+    return "\n".join(out) + "\n"
+
+
 def render_segments(form: dict, segments: list[dict], intro: str = "") -> str:
     """Write tidied segments [{start, end, name, detail, summary}] (seconds) in the format chosen on the Prompt
     page, the same layout build_prompt() asks the AI for. intro: the 00:00 line's summary, if it has one."""

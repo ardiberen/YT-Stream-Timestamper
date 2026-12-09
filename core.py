@@ -134,6 +134,7 @@ class RunConfig:
     extra_calls: bool = False  # Run page: also list other long calls (a separate Flash-Lite search)
     extra_minutes: float = 8
     extra_tag: str = "Non-debate"
+    extra_at_end: bool = True  # extra calls in their own block at the end instead of in time order
     host_segments: bool = False  # Run page: also list host monologues, announcements, wrap-up and results
     host_minutes: float = 4
     partial_dir: str = ""  # where a finished main list waits while its add-on steps can't be done ("" = output dir)
@@ -175,6 +176,7 @@ class RunConfig:
             extra_calls=bool(s.get("extra_calls", False)),
             extra_minutes=float(s.get("extra_calls_minutes", 8) or 8),
             extra_tag=str(s.get("extra_calls_tag") or "Non-debate").strip() or "Non-debate",
+            extra_at_end=bool(s.get("extra_calls_at_end", True)),
             host_segments=bool(s.get("host_segments", False)),
             host_minutes=float(s.get("host_segments_minutes", 4) or 4),
             by_hand=s.get("ai_mode") == AI_MODE_BY_HAND,
@@ -572,15 +574,33 @@ def result_entries(text: str) -> list[tuple[int, str]]:
     return out
 
 
+_END_BLOCK_RE = re.compile(r"^(?!\d)[^\n]{1,60} calls:$")
+
+
+def split_end_block(text: str) -> tuple[str, str]:
+    """A result whose extra calls are in their own list at the end -> (the main list, that list's heading line).
+    (text, "") when there's no such list."""
+    lines = (text or "").splitlines()
+    for i, line in enumerate(lines):
+        if i > 0 and _END_BLOCK_RE.match(line.strip()) and any(RESULT_TS_RE.match(x.strip()) for x in lines[i:]):
+            return "\n".join(lines[:i]), line.strip()
+    return text, ""
+
+
 def check_result(text: str, duration: Optional[float] = None) -> list[str]:
     """Plain-language warnings about a result before it's posted. Nothing is changed."""
     warnings = []
-    entries = result_entries(text)
+    main, block = split_end_block(text)
+    entries = result_entries(main)
     if not entries:
         return warnings
     starts = [s for s, _ in entries]
     if any(b < a for a, b in zip(starts, starts[1:])):
         warnings.append("timestamps are out of order")
+    if block:
+        warnings.append(f"the {block[:-len(' calls:')]} calls are in their own list at the end, so YouTube won't "
+                        "make chapters from this description (the times are still clickable). For chapters, untick "
+                        "'own list at the end' in Settings → AI requests → Extra calls and run it again")
     if any(0 <= b - a < 10 for a, b in zip(starts, starts[1:])):
         warnings.append("some timestamps are less than 10 seconds apart (YouTube chapters need 10+)")
     # the bingo and best/worst caller lines are moments inside a segment (usually the wrap-up), not segments
@@ -592,10 +612,11 @@ def check_result(text: str, duration: Optional[float] = None) -> list[str]:
                             f"{fmt_ts(s2)}; one of those times or lengths is probably off. If that person stayed "
                             f"on (say on a panel) while the next one was on, change it to "
                             f"~{max(1, round((s2 - s1) / 60))} minutes")
-    if duration and max(starts) > duration:
+    if duration and max(s for s, _ in result_entries(text)) > duration:
         warnings.append(f"a timestamp is past the end of the stream ({fmt_ts(int(duration))})")
-    if starts[0] == 0 and len(entries) < 3:
+    if starts[0] == 0 and len(entries) < 3 and not block:
         warnings.append("fewer than 3 timestamps, so YouTube won't show chapters")
+
     if len(text) > DESCRIPTION_LIMIT:
         warnings.append(f"it's {len(text)} characters, longer than a YouTube description allows "
                         f"({DESCRIPTION_LIMIT}); post it as a comment or shorten it")
@@ -833,10 +854,11 @@ def clean_pasted_answer(text: str, header: str = "") -> str:
     return "\n".join(lines).strip() + "\n"
 
 
-def save_pasted_answer(package_path: str, answer: str, header: str = "") -> tuple[Path, list[str]]:
+def save_pasted_answer(package_path: str, answer: str, header: str = "",
+                       tidy: Optional[Callable[[str], str]] = None) -> tuple[Path, list[str]]:
     """Save a chatbot's answer as the result for this package (same name, so its times link to the stream), then
-    remove the package. -> (result path, warnings to check before posting). Raises ValueError for an answer that
-    isn't one."""
+    remove the package. tidy: a last layout step (e.g. extra calls in their own list at the end). -> (result path,
+    warnings to check before posting). Raises ValueError for an answer that isn't one."""
     if looks_like_package(answer):
         raise ValueError("The clipboard still holds the text for the AI chat, not its answer. In the chat, copy the "
                          "answer first (most chats have a Copy button under it).")
@@ -844,6 +866,8 @@ def save_pasted_answer(package_path: str, answer: str, header: str = "") -> tupl
     if not text.strip():
         raise ValueError("The clipboard is empty. In the AI chat, copy its answer first (most chats have a Copy "
                          "button under it).")
+    if tidy:
+        text = tidy(text)
     pkg = Path(package_path)
     try:
         duration = package_duration(pkg.read_text(encoding="utf-8", errors="replace"))
@@ -1802,6 +1826,10 @@ class Runner:
                                               "prompt": self._prompt_key()})
                 raise GeminiWait("out" if e.kind == "out" else "busy", e.model)
             done.append(what)
+        if guided and self.cfg.extra_at_end:
+            import prompt_builder as pb
+
+            text = pb.group_tagged_at_end(text, self.cfg.form, self.cfg.extra_tag)
         out_path.write_text(text, encoding="utf-8")
         self._partial_drop(out_path)
         self.saved.append(str(out_path))

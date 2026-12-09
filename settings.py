@@ -103,6 +103,7 @@ DEFAULTS = {
     "extra_calls": False,  # Run page: also list other long calls (a separate Flash-Lite search)
     "extra_calls_minutes": 8,
     "extra_calls_tag": "Non-debate",
+    "extra_calls_at_end": True,  # in their own block at the end (YouTube makes no chapters then) or in time order
     "host_segments": False,  # Run page: also list host monologues, announcements, the wrap-up and results
     "host_segments_minutes": 4,
     "addon_defaults_v2": False,  # True once the first test builds' 15 / 3 minute defaults were moved to 8 / 4

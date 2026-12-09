@@ -155,6 +155,7 @@ class App(ctk.CTk):
         self.v_extra_calls = bv(value=bool(s.get("extra_calls", False)))
         self.v_extra_min = sv(value=n(s.get("extra_calls_minutes", 8)))
         self.v_extra_tag = sv(value=str(s.get("extra_calls_tag") or "Non-debate"))
+        self.v_extra_end = bv(value=bool(s.get("extra_calls_at_end", True)))
         self.v_host_segments = bv(value=bool(s.get("host_segments", False)))
         self.v_host_min = sv(value=n(s.get("host_segments_minutes", 4)))
         self.v_backlog_url = sv(value="")
@@ -1110,8 +1111,14 @@ class App(ctk.CTk):
         ctk.CTkEntry(ef, textvariable=self.v_extra_tag, width=140, height=32).pack(side="left", padx=6)
         r = srow(i, r, "Extra calls", ef,
                  "Turned on with the 'Extra calls' box next to Start. Long calls that aren't what the Prompt page "
-                 "looks for (e.g. a friendly caller on a debate show that the host kept on), put in among the other "
-                 "entries in time order with this label.")
+                 "looks for (e.g. a friendly caller on a debate show that the host kept on), with this label.")
+        xf = ctk.CTkFrame(i, fg_color="transparent")
+        ctk.CTkCheckBox(xf, text="In their own list at the end", variable=self.v_extra_end,
+                        font=ui.font(13)).pack(side="left")
+        r = srow(i, r, "", xf,
+                 "Ticked: they come after everything else under 'Non-debate calls:' (your label), with a note at the "
+                 "top saying so. YouTube makes no chapters from a list like that, but the times are still clickable. "
+                 "Unticked: they're put in among the other entries in time order, so chapters work.")
         hf = ctk.CTkFrame(i, fg_color="transparent")
         ui.label(hf, "at least", 13).pack(side="left")
         ctk.CTkEntry(hf, textvariable=self.v_host_min, width=50, height=32).pack(side="left", padx=6)
@@ -1513,6 +1520,7 @@ class App(ctk.CTk):
         s["extra_calls"] = bool(self.v_extra_calls.get())
         s["host_segments"] = bool(self.v_host_segments.get())
         s["extra_calls_tag"] = self.v_extra_tag.get().strip() or "Non-debate"
+        s["extra_calls_at_end"] = bool(self.v_extra_end.get())
         s["transcribe_then_timestamps"] = bool(self.v_then_ts.get())
         s["whisper_model"] = self.v_whisper.get() if self.v_whisper.get() in transcribe.MODELS else "base"
         adv = bool(self.v_adv.get())
@@ -1938,9 +1946,14 @@ class App(ctk.CTk):
         path = self._selected_package()
         if not path:
             return
-        header = pb.normalize_form(self.s.get("form"))["header"] if self.s.get("prompt_mode") == "guided" else ""
+        guided = self.s.get("prompt_mode") == "guided"
+        header = pb.normalize_form(self.s.get("form"))["header"] if guided else ""
+        tidy = None
+        if guided and self.s.get("extra_calls_at_end", True):
+            form, tag = self.s.get("form"), self.s.get("extra_calls_tag") or "Non-debate"
+            tidy = lambda t: pb.group_tagged_at_end(t, form, tag)  # noqa: E731
         try:
-            out, warnings = core.save_pasted_answer(path, ui.read_clipboard(self), header)
+            out, warnings = core.save_pasted_answer(path, ui.read_clipboard(self), header, tidy)
         except ValueError as e:
             messagebox.showinfo(APP_NAME, str(e))
             return

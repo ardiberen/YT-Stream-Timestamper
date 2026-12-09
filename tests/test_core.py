@@ -1674,7 +1674,7 @@ class ExtraCallsTests(FakeRunTests):
         return sm, sent
 
     def test_long_friendly_call_goes_in_time_order_with_its_tag(self):
-        sm, sent = self.run_with([json.dumps(self.EXTRAS), json.dumps(self.EXTRAS)])
+        sm, sent = self.run_with([json.dumps(self.EXTRAS), json.dumps(self.EXTRAS)], extra_at_end=False)
         self.assertEqual(sm["done"], 1, self.logs)
         text = Path(sm["saved"][0]).read_text(encoding="utf-8")
         self.assertIn("00:50:00 – Fenrirson – Non-debate – Length: ~25 minutes – Talks about philosophy", text)
@@ -1767,6 +1767,44 @@ class SavingTokensTests(ExtraCallsTests):
         r._model = "gemini-3.5-flash-lite"
         r._lite_with_room(200_000)  # both near the limit: keeps the first and waits for it
         self.assertEqual(r._model, "gemini-3.5-flash-lite")
+
+
+class ExtraCallsAtEndTests(ExtraCallsTests):
+    """Extra calls in their own list at the end (the default), with a note at the top."""
+
+    def test_own_list_at_the_end(self):
+        sm, _ = self.run_with([json.dumps(self.EXTRAS)])
+        text = Path(sm["saved"][0]).read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("Timestamps:\n(Non-debate calls are listed at the bottom.)\n\n00:00 – Intro"),
+                        text)
+        self.assertIn("01:20:00 – Sue – Muslim – Length: ~17 minutes – Argues B\n\nNon-debate calls:\n\n"
+                      "00:50:00 – Fenrirson – Non-debate – Length: ~25 minutes – Talks about philosophy\n", text)
+        warnings = core.check_result(text, 7200)
+        self.assertNotIn("timestamps are out of order", warnings)
+        self.assertTrue(any("own list at the end" in w for w in warnings), warnings)
+        self.assertEqual(len(core.clip_rows(text)), 3)  # the note and heading aren't clips
+
+    def test_grouping_keeps_the_closing_period_last_and_is_done_once(self):
+        f = {"trailing_period": True}
+        text = ("Timestamps:\n\n00:00 – Intro\n\n00:10:00 – K – Non-debate – Length: ~9 minutes – y\n\n"
+                "00:20:00 – A – Christian – Length: ~9 minutes – x\n\n\n.\n")
+        g = pb.group_tagged_at_end(text, f, "Non-debate")
+        self.assertEqual(g, "Timestamps:\n(Non-debate calls are listed at the bottom.)\n\n00:00 – Intro\n\n"
+                            "00:20:00 – A – Christian – Length: ~9 minutes – x\n\nNon-debate calls:\n\n"
+                            "00:10:00 – K – Non-debate – Length: ~9 minutes – y\n\n\n.\n")
+        self.assertEqual(pb.group_tagged_at_end(g, f, "Non-debate"), g)
+        plain = "Timestamps:\n\n00:00 – Intro\n\n00:20:00 – A – Christian – Length: ~9 minutes – x\n"
+        self.assertEqual(pb.group_tagged_at_end(plain, f, "Non-debate"), plain)  # no extra calls: no note
+
+    def test_pasted_chat_answer_is_grouped_too(self):
+        with tempfile.TemporaryDirectory() as d:
+            pkg = Path(d, "S [aaaaaaaaaaa]" + core.PACKAGE_SUFFIX)
+            pkg.write_text(core.build_package("p", "[00:00:05] hi", "S", 7200), encoding="utf-8")
+            answer = ("Timestamps:\n\n00:00 – Intro\n\n00:10:00 – K – Non-debate – Length: ~9 minutes – y\n\n"
+                      "00:20:00 – A – Christian – Length: ~9 minutes – x\n")
+            out, _ = core.save_pasted_answer(str(pkg), answer, "Timestamps:",
+                                             lambda t: pb.group_tagged_at_end(t, {}, "Non-debate"))
+            self.assertIn("Non-debate calls:\n\n00:10:00 – K", out.read_text(encoding="utf-8"))
 
 
 class HostSegmentsTests(ExtraCallsTests):
