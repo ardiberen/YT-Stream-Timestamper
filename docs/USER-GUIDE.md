@@ -4,6 +4,8 @@ Everything the app can do, page by page. New here? Start with the [README](../RE
 
 - [The pages](#the-pages)
 - [Transcribe a recording](#transcribe-a-recording)
+- [Live streams](#live-streams)
+- [AI chat instead of Gemini (free, copy and paste)](#ai-chat-instead-of-gemini-free-copy-and-paste)
 - [Extra calls and host segments](#extra-calls-and-host-segments)
 - [AI models and free limits](#ai-models-and-free-limits)
 - [When Gemini is busy](#when-gemini-is-busy)
@@ -16,8 +18,8 @@ Everything the app can do, page by page. New here? Start with the [README](../RE
 - **Prompt:** what the AI looks for and how each line looks. Pick a preset, describe what to find and what to skip, set a minimum length, and choose which columns each line has (name, a detail like "Stance", length, one-line summary). **Save as my preset** keeps it; tick **Start with this preset** to load it every time.
 - **Run:** paste stream, playlist or channel links, or add caption files, then press **Start**. The two boxes next to Stop turn on [Extra calls and Host segments](#extra-calls-and-host-segments).
 - **Results:** read and copy each list. Click any time to open the stream at that moment, or **Save clip list (.csv)** for a spreadsheet with links.
-- **Queue:** streams that were still live or had no captions yet wait here and run on their own once YouTube has captions (checked about once an hour while the app is open). Add a channel or playlist to the **Backlog** to work through its old streams a few a day, so free limits last.
-- **Settings:** your key, models, YouTube safety limits, and everything below. The AI model and backup model can also be changed right in the left sidebar.
+- **Queue:** streams that were still live or had no captions yet wait here and run on their own once YouTube has captions (checked about once an hour while the app is open). Don't want to wait? Each one has **Transcribe now** (transcribes its audio on your PC, and follows it if it's still live) and **Use a transcript file…** (a transcript or caption file you already have). Either way it then gets timestamps or the AI chat text, whichever is chosen, and leaves the list. Add a channel or playlist to the **Backlog** to work through its old streams a few a day, so free limits last.
+- **Settings:** your key, models, YouTube safety limits, and everything below. The left sidebar has quick switches for the most-changed ones: **Timestamps with** Gemini or [AI chat](#ai-chat-instead-of-gemini-free-copy-and-paste), and the AI model and backup model (greyed out with AI chat, which doesn't use them).
 
 ## Transcribe a recording
 
@@ -25,7 +27,7 @@ YouTube can take hours to make captions after a long stream. Click **Transcribe 
 
 - With links in the box, it can transcribe **those links**: it downloads just each stream's audio (logged out, smallest version), transcribes it on your PC, then finds the timestamps. The audio is deleted afterwards.
 - Or choose **a recording you already have** (an OBS file or any video/audio file).
-- Untick **Also find the timestamps** to make transcripts only. That needs no Gemini key; press Start on them later.
+- **Then:** what happens once the transcript is done: **Find the timestamps with Gemini**, **Make the text for the AI chat** (see [AI chat](#ai-chat-instead-of-gemini-free-copy-and-paste)), or **Nothing (transcript only)**, which needs no Gemini key; press Start on it later. It starts on your current choice and is remembered; the first two are the same switch as the sidebar's **Timestamps with**.
 
 Good to know:
 
@@ -35,6 +37,26 @@ Good to know:
 - Right after a stream ends, YouTube sometimes gives out only part of the recording. The app notices when the audio is clearly too short and puts the stream on the waiting list instead.
 - Made a transcript with another Whisper tool? Add its `.srt`, `.vtt`, `.json` or `.tsv` file with **Add caption files…**.
 - The first time, it downloads the free Whisper speech model (base about 140 MB, small about 460 MB). It asks first.
+
+## Live streams
+
+Paste a stream that's **still live** and use **Transcribe a recording…** → **Yes, transcribe the link** (or **Transcribe now** on the Queue page). The app records its audio from the very start (logged out), transcribes what was already streamed, then keeps up with it 10 minutes at a time. The moment the stream ends, the transcript is saved and the timestamps (or the AI chat text) are made right away, with no wait for YouTube's captions.
+
+- Keep the app open until the stream ends. If you press Stop or close it, the next try starts from the beginning again (catching up takes a few minutes per few hours of stream).
+- The log shows one line per hour of stream and one when it has caught up.
+- It only works if the stream lets viewers rewind. If it doesn't, the stream goes on the waiting list as usual.
+- Pressing **Start** (not Transcribe) on a live link still puts it on the waiting list for YouTube's captions.
+
+## AI chat instead of Gemini (free, copy and paste)
+
+If Gemini keeps saying "busy", let an AI chat you already use (Claude, ChatGPT, the Gemini website…) make the list instead. The app does everything else, then hands you one text to paste in. Switch it on with **Timestamps with: AI chat** in the left sidebar (or Settings → AI). No Gemini key is needed.
+
+1. Run as usual: Start, Transcribe, or the Queue page's buttons. Instead of asking Gemini, the app saves each stream's transcript and your Prompt page settings as one text. Extra calls and host segments, when ticked, are added to the same text, so one answer has everything.
+2. Open **Results**. Streams waiting for an answer are at the top. Click one, then **1. Copy for AI chat**.
+3. Click **Open AI chat** (Settings → AI → **AI chat site** picks which site; Claude by default), start a new chat, paste and send.
+4. When the answer is done, copy it (the chat's copy button under the answer), then click **2. Paste the answer** in the app. It's saved like any other result, with clickable times and the same checks.
+
+Good to know: a long stream is a big message, so free chat plans may only take a few in a row, and some chats can't take the longest ones at all. If a chat says it's too long, raise Settings → AI requests → **Merge captions into** (e.g. to 30 seconds) and make the text again.
 
 ## Extra calls and host segments
 

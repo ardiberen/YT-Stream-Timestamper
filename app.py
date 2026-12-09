@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import queue
+import shutil
 import sys
 import threading
 import time
@@ -45,6 +46,12 @@ PROBLEM_CHOICES = {"ask": "Ask me each time", "backup": "Switch to the backup mo
                    "cancel": "Cancel the run"}
 # how the timestamps are found (settings["ai_mode"])
 AI_MODES = {core.AI_MODE_GEMINI: "Gemini (automatic)", core.AI_MODE_BY_HAND: "AI chat (copy and paste, free)"}
+DISABLED_TEXT = ("#a3abb8", "#555d6b")  # a label next to a greyed-out picker
+SIDE_MODES = {core.AI_MODE_GEMINI: "Gemini", core.AI_MODE_BY_HAND: "AI chat"}  # the sidebar's short names
+# what the Transcribe window does after a transcript (Gemini and AI chat are the same choice as Settings → AI)
+THEN_CHOICES = {core.AI_MODE_GEMINI: "Find the timestamps with Gemini",
+                core.AI_MODE_BY_HAND: "Make the text for the AI chat",
+                "none": "Nothing (transcript only)"}
 CHAT_STEPS = (
     "Ready for the AI chat: this stream's transcript and your prompt, as one text. It works in any AI chat "
     "(Claude, ChatGPT, Gemini...).\n\n"
@@ -225,18 +232,27 @@ class App(ctk.CTk):
             b.grid(row=i + 1, column=0, sticky="ew", padx=12, pady=3)
             self.nav_buttons[key] = b
 
-        # quick model choice (the same settings as Settings → AI requests)
+        # quick AI choice (the same settings as Settings → AI and AI requests)
         mf = ctk.CTkFrame(sb, fg_color="transparent")
         mf.grid(row=len(NAV) + 1, column=0, sticky="new", padx=18, pady=(22, 0))
         mf.grid_columnconfigure(0, weight=1)
-        ui.label(mf, "AI model", 12, color=ui.MUTED).grid(row=0, column=0, sticky="w")
-        ctk.CTkComboBox(mf, values=ui.MODELS, variable=self.v_model, height=30, font=ui.font(12),
-                        command=lambda _v: self._side_models_changed()).grid(row=1, column=0, sticky="ew",
-                                                                           pady=(2, 10))
-        ui.label(mf, "Backup model", 12, color=ui.MUTED).grid(row=2, column=0, sticky="w")
-        ctk.CTkComboBox(mf, values=[NO_BACKUP] + ui.MODELS, variable=self.v_backup, height=30, font=ui.font(12),
-                        command=lambda _v: self._side_models_changed()).grid(row=3, column=0, sticky="ew",
-                                                                           pady=(2, 0))
+        ui.label(mf, "Timestamps with", 12, color=ui.MUTED).grid(row=0, column=0, sticky="w")
+        self.v_side_mode = ctk.StringVar(value=SIDE_MODES[self._ai_mode_key()])
+        self.side_mode = ctk.CTkSegmentedButton(mf, values=list(SIDE_MODES.values()), variable=self.v_side_mode,
+                                                height=30, font=ui.font(12), command=self._side_mode_changed)
+        self.side_mode.grid(row=1, column=0, sticky="ew", pady=(2, 10))
+        self.side_model_lbl = ui.label(mf, "AI model", 12, color=ui.MUTED)
+        self.side_model_lbl.grid(row=2, column=0, sticky="w")
+        self.side_model = ctk.CTkComboBox(mf, values=ui.MODELS, variable=self.v_model, height=30, font=ui.font(12),
+                                          command=lambda _v: self._side_models_changed())
+        self.side_model.grid(row=3, column=0, sticky="ew", pady=(2, 10))
+        self.side_backup_lbl = ui.label(mf, "Backup model", 12, color=ui.MUTED)
+        self.side_backup_lbl.grid(row=4, column=0, sticky="w")
+        self.side_backup = ctk.CTkComboBox(mf, values=[NO_BACKUP] + ui.MODELS, variable=self.v_backup, height=30,
+                                           font=ui.font(12), command=lambda _v: self._side_models_changed())
+        self.side_backup.grid(row=5, column=0, sticky="ew", pady=(2, 0))
+        self.v_ai_mode.trace_add("write", lambda *_: self._sync_side_mode())
+        self._sync_side_mode()
 
         sb.grid_rowconfigure(len(NAV) + 1, weight=1)
         r = len(NAV) + 2
@@ -250,6 +266,29 @@ class App(ctk.CTk):
     def _side_models_changed(self):
         """A model picked in the sidebar is saved right away (the Settings page shows the same choice)."""
         self.persist()
+
+    def _ai_mode_key(self) -> str:
+        """"gemini" or "chat", as Settings → AI → Find timestamps with shows it now."""
+        return next((k for k, v in AI_MODES.items() if v == self.v_ai_mode.get()), core.AI_MODE_GEMINI)
+
+    def _side_mode_changed(self, value: str):
+        key = next((k for k, v in SIDE_MODES.items() if v == value), core.AI_MODE_GEMINI)
+        if self.v_ai_mode.get() != AI_MODES[key]:
+            self.v_ai_mode.set(AI_MODES[key])  # the trace greys the model pickers in or out
+            self.persist()
+
+    def _sync_side_mode(self):
+        """Keep the sidebar switch and the model pickers in step with Settings → AI (either can change it)."""
+        if not hasattr(self, "side_mode"):
+            return
+        key = self._ai_mode_key()
+        if self.v_side_mode.get() != SIDE_MODES[key]:
+            self.v_side_mode.set(SIDE_MODES[key])
+        gemini = key == core.AI_MODE_GEMINI
+        for w in (self.side_model, self.side_backup):
+            w.configure(state="normal" if gemini else "disabled")
+        for w in (self.side_model_lbl, self.side_backup_lbl):
+            w.configure(text_color=ui.MUTED if gemini else DISABLED_TEXT)
 
     def show_page(self, key: str):
         for k, page in self.pages.items():
@@ -532,10 +571,14 @@ class App(ctk.CTk):
         for r, w in enumerate(items):
             nxt = float(w.get("next_check", 0))
             when = "next check: soon" if nxt <= time.time() else f"next check {time.strftime('%H:%M', time.localtime(nxt))}"
-            ui.label(self.waiting_rows, f"{w.get('title') or w['id']}   ·   {when}", 13, wrap=560).grid(
+            ui.label(self.waiting_rows, f"{w.get('title') or w['id']}   ·   {when}", 13, wrap=420).grid(
                 row=r, column=0, sticky="w", pady=2)
+            ui.button(self.waiting_rows, "Transcribe now", lambda v=w["id"]: self.transcribe_waiting(v),
+                      kind="secondary", width=110, height=26).grid(row=r, column=1, padx=(6, 0))
+            ui.button(self.waiting_rows, "Use a transcript file…", lambda e=w: self.waiting_from_file(e),
+                      kind="secondary", width=150, height=26).grid(row=r, column=2, padx=(6, 0))
             ui.button(self.waiting_rows, "Remove", lambda v=w["id"]: self.remove_waiting(v), kind="ghost", width=70,
-                      height=26).grid(row=r, column=1)
+                      height=26).grid(row=r, column=3, padx=(6, 0))
         sources = worklist.backlog(self.s)
         if not sources:
             ui.label(self.backlog_rows, "No backlog yet. Paste a channel or playlist link above.", 13,
@@ -594,6 +637,58 @@ class App(ctk.CTk):
         worklist.remove_waiting(self.s, [vid])
         self.persist()
         self.refresh_queue()
+
+    def _then_text(self) -> str:
+        if self._ai_mode_key() == core.AI_MODE_BY_HAND:
+            return "the text for the AI chat is made (Results page)"
+        return "Gemini finds the timestamps"
+
+    def transcribe_waiting(self, vid: str):
+        """Queue page: transcribe a waiting stream's audio on this PC now (a live one is followed until it ends),
+        instead of waiting for YouTube's captions. Done, it leaves the waiting list."""
+        if not transcribe.available():
+            messagebox.showinfo(APP_NAME, "Transcribing isn't included in this copy of the app. Download the newest "
+                                          "version from the project's Releases page.")
+            return
+        if self._busy():
+            messagebox.showinfo(APP_NAME, "Wait for the current run to finish first (or press Stop).")
+            return
+        if not messagebox.askyesno(
+                APP_NAME, "Transcribe this stream on this PC now, instead of waiting for YouTube's captions?\n\n"
+                          f"The app downloads just the audio (logged out), then {self._then_text()} "
+                          "(Settings or the switch on the left change this).\n\nIf it's still live, it's recorded "
+                          "from its start and transcribed as it goes: keep the app open until it ends."):
+            return
+        if self._whisper_ready():
+            self.show_page("run")
+            self.start(whisper=True, link_ids=[vid])
+
+    def waiting_from_file(self, entry: dict):
+        """Queue page: make the timestamps (or the AI chat text) for a waiting stream from a transcript or caption
+        file the person already has. Done, the stream leaves the waiting list."""
+        if self._busy():
+            messagebox.showinfo(APP_NAME, "Wait for the current run to finish first (or press Stop).")
+            return
+        path = filedialog.askopenfilename(
+            title=f"Choose the transcript for {entry.get('title') or entry['id']}",
+            initialdir=self._transcripts_dir(),
+            filetypes=[("Transcripts and caption files", "*.srt *.vtt *.sbv *.txt"), ("All files", "*.*")])
+        if not path:
+            return
+        vid = entry["id"]
+        target = Path(path)
+        if not target.stem.endswith(f"[{vid}]"):
+            # named like the app's own transcripts, so the result links to the stream and it leaves the waiting list
+            title = core.safe_filename(entry.get("title") or vid)
+            target = Path(self._transcripts_dir(), f"{title} [{vid}]{Path(path).suffix.lower()}")
+            try:
+                if not target.exists() or not os.path.samefile(path, target):
+                    shutil.copyfile(path, target)
+            except OSError as e:
+                messagebox.showerror(APP_NAME, f"Couldn't copy the file to the Transcripts folder: {e}")
+                return
+        self.show_page("run")
+        self.start(only_files=[str(target)])
 
     def remove_backlog(self, url: str):
         if messagebox.askyesno(APP_NAME, "Remove this channel/playlist from the backlog? Results already saved "
@@ -1207,9 +1302,11 @@ class App(ctk.CTk):
             messagebox.showinfo(APP_NAME, "Wait for the current run to finish first (or press Stop).")
             return
         links = self._links_in_box()
-        check = ("Also find the timestamps (untick for transcripts only)", self.v_then_ts)
-        select = ("Speech model:", self.v_whisper, list(transcribe.MODELS),
-                  "base is faster; small is more accurate (better with names), about half the speed")
+        check = None
+        v_then = ctk.StringVar(value=THEN_CHOICES["none" if not self.v_then_ts.get() else self._ai_mode_key()])
+        select = [("Speech model:", self.v_whisper, list(transcribe.MODELS),
+                   "base is faster; small is more accurate (better with names), about half the speed"),
+                  ("Then:", v_then, list(THEN_CHOICES.values()), "")]
         if links:
             n = len(links)
             what = "this link" if n == 1 else f"these {n} links"
@@ -1226,8 +1323,13 @@ class App(ctk.CTk):
                 "Transcribe", "Choose a recording (video or audio file) to transcribe on this PC with Whisper.\n\n"
                               "Tip: paste links in the box first to transcribe those instead.",
                 [("file", "Choose a file", "primary"), ("cancel", "Cancel", "ghost")], check, select)
+        then = next((k for k, v in THEN_CHOICES.items() if v == v_then.get()), "none")
+        self.v_then_ts.set(then != "none")
+        if then != "none":
+            self.v_ai_mode.set(AI_MODES[then])  # the same choice as Settings → AI and the switch on the left
         self.s["transcribe_then_timestamps"] = bool(self.v_then_ts.get())
         self.s["whisper_model"] = self.v_whisper.get() if self.v_whisper.get() in transcribe.MODELS else "base"
+        self.persist()  # remembered even if the window was closed without starting
         if choice == "links":
             if self._whisper_ready():
                 self.start(whisper=True)
@@ -1622,10 +1724,17 @@ class App(ctk.CTk):
 
         threading.Thread(target=work, daemon=True).start()
 
-    def open_transcripts(self):
+    def _transcripts_dir(self) -> str:
         d = os.path.join(self.v_out.get().strip(), "Transcripts")
         try:
             os.makedirs(d, exist_ok=True)
+        except OSError:
+            pass
+        return d
+
+    def open_transcripts(self):
+        d = self._transcripts_dir()
+        try:
             ui.open_path(d)
         except OSError as e:
             messagebox.showerror(APP_NAME, f"Could not open the folder: {e}")
@@ -1852,11 +1961,12 @@ class App(ctk.CTk):
 
     # ================================================================== run control
     def start(self, auto_ids: list[str] | None = None, only_files: list[str] | None = None,
-              whisper: bool = False, model: str | None = None) -> bool:
+              whisper: bool = False, model: str | None = None, link_ids: list[str] | None = None) -> bool:
         """Start a run. auto_ids: video ids from the Queue page (no pop-ups; the links box is left alone).
-        only_files: just these caption files (a fresh transcript). whisper: transcribe the links' audio here."""
+        only_files: just these caption files (a fresh transcript). whisper: transcribe the links' audio here.
+        link_ids: just these videos instead of the links box (the Queue page's 'Transcribe now')."""
         auto = auto_ids is not None
-        transcribe_only = bool(whisper) and not self.v_then_ts.get()
+        transcribe_only = bool(whisper) and not self.v_then_ts.get() and not link_ids  # Queue: always finish
         if self._busy():
             if not auto and self._transcribing:
                 messagebox.showinfo(APP_NAME, "A recording is being transcribed. Wait for it, or press Stop.")
@@ -1881,6 +1991,8 @@ class App(ctk.CTk):
             urls, files = "\n".join(auto_ids), []
         elif only_files is not None:
             urls, files = "", list(only_files)
+        elif link_ids:
+            urls, files = "\n".join(link_ids), []
         else:
             urls = "" if files_only else self.urls_box.get("1.0", "end")
             # "Transcribe the links" is about the links only; listed caption files wait for the next Start

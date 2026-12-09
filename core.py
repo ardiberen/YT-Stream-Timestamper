@@ -2730,6 +2730,10 @@ class Runner:
                 summary[status] += 1
                 if kind == "video":
                     summary["outcomes"][key] = status
+                else:  # a transcript named "<title> [video id]" finishes that stream too (e.g. on the waiting list)
+                    m = re.search(r" \[([0-9A-Za-z_-]{11})\]$", Path(target).stem)
+                    if m and status == "done":
+                        summary["outcomes"][m.group(1)] = status
                 self.progress(i, total)
                 more_videos = any(k == "video" for k, _, _ in items[i:])
                 if touched and more_videos:

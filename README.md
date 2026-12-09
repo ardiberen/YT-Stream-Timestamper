@@ -41,7 +41,7 @@ A setup guide opens the first time and takes about 5 minutes:
 2. **Run** page: paste one or more stream links, or a whole channel, and press **Start**.
 3. **Results** page: copy the list and paste it on YouTube. Skim it first: the AI can sometimes miss a segment or be a little off.
 
-Stream just ended and has no captions yet? Click **Transcribe a recording…** to make them on your PC instead of waiting. The [user guide](docs/USER-GUIDE.md) explains every feature and setting.
+Stream just ended, or still live, and has no captions yet? Click **Transcribe a recording…** to make them on your PC instead of waiting. Gemini busy? Switch **Timestamps with** in the sidebar to **AI chat** and paste the app's text into any AI chat (Claude, ChatGPT…) instead. The [user guide](docs/USER-GUIDE.md) explains every feature and setting.
 
 ## Updating
 
