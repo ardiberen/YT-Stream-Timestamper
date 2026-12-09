@@ -10,7 +10,9 @@ When a change to the app is done, take it all the way to the "publish the releas
    heading, short plain-language bullets for users (not developers), and the usual "To update" line at the end.
 4. Commit, push the working branch, open a pull request into `main` and merge it.
 5. Create a **draft** GitHub release: tag `v<version>`, title `v<version>`, target `main`, body = the release
-   notes file.
+   notes file. Cloud sessions are refused this ("not permitted for this session type"); then skip it.
 
-Stop there. Publishing the draft is the owner's step: it starts `.github/workflows/release.yml`, which builds and
-attaches the app. Tell the owner the draft is ready and give its link.
+Stop there. Publishing is the owner's step: it starts `.github/workflows/release.yml`, which builds and attaches
+the app. Give the owner the draft's link, or, if no draft could be made, this link with the tag and title filled
+in, and say to paste the release notes file into the description and press **Publish release**:
+`https://github.com/ardiberen/YT-Stream-Timestamper/releases/new?tag=v<version>&target=main&title=v<version>`
