@@ -198,6 +198,32 @@ class MiscTests(unittest.TestCase):
             self.assertEqual(core.RunConfig.from_settings({**settings.DEFAULTS, "api_key": "k", "prompt": "p",
                                                            "output_dir": d}).problem_choice, "backup")
 
+    def test_old_add_on_defaults_move_once(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d, "s.json")
+            s = settings.load(p)
+            self.assertEqual((s["extra_calls_minutes"], s["host_segments_minutes"]), (8, 4))  # fresh install
+            p.write_text(json.dumps({"extra_calls_minutes": 15, "host_segments_minutes": 3}))
+            s = settings.load(p)
+            self.assertEqual((s["extra_calls_minutes"], s["host_segments_minutes"]), (8, 4))
+            s["extra_calls_minutes"], s["host_segments_minutes"] = 15, 3  # chosen again afterwards: kept
+            settings.save(s, p)
+            s = settings.load(p)
+            self.assertEqual((s["extra_calls_minutes"], s["host_segments_minutes"]), (15, 3))
+
+    def test_old_three_tries_default_moves_to_two_once(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d, "s.json")
+            self.assertEqual(settings.load(p)["max_retries"], 2)  # fresh install
+            p.write_text(json.dumps({"max_retries": 3}))  # old install with the old default
+            s = settings.load(p)
+            self.assertEqual(s["max_retries"], 2)
+            s["max_retries"] = 3  # chosen again afterwards: kept
+            settings.save(s, p)
+            self.assertEqual(settings.load(p)["max_retries"], 3)
+            p.write_text(json.dumps({"max_retries": 4}))  # old install, own choice: kept
+            self.assertEqual(settings.load(p)["max_retries"], 4)
+
     def test_settings_roundtrip(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d, "s.json")
@@ -222,6 +248,7 @@ class FakeRunTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.logs = []
+        core._SENT.clear()  # the per-minute record is shared by runs in one app; each test starts fresh
         self.orig_dl, self.orig_gen = core.download_text, core.generate
         self.orig_rw = core.rewrite_summaries
         self.rewrites = []
@@ -396,7 +423,7 @@ class FakeRunTests(unittest.TestCase):
 
         def flaky(key, model, system, transcript):
             n["i"] += 1
-            if n["i"] < 3:
+            if n["i"] < 2:
                 raise RuntimeError("503 UNAVAILABLE")
             return "ok text"
 
@@ -405,7 +432,7 @@ class FakeRunTests(unittest.TestCase):
         r._sleep = lambda s: None
         sm = r.run()
         self.assertEqual(sm["done"], 1)
-        self.assertEqual(n["i"], 3)
+        self.assertEqual(n["i"], 2)  # busy once, then the retry a minute later worked
 
     def test_stop(self):
         r = self.make("aaaaaaaaaaa\nbbbbbbbbbbb")
@@ -485,6 +512,47 @@ class AccountSafetyTests(unittest.TestCase):
         for flag in ("--ignore-config", "--no-cookies", "--no-cookies-from-browser"):
             self.assertIn(flag, core.SAFE_YTDLP_ARGS)
 
+    def test_ytdlp_errors_are_raised_not_swallowed(self):
+        try:
+            import yt_dlp
+        except ImportError:
+            self.skipTest("yt-dlp not installed")
+        for base in (None, core.SAFE_AUDIO_ARGS):
+            self.assertIs(core.build_ydl_opts([], None, core._YtLogger(lambda *a: None), base)["ignoreerrors"],
+                          False)
+        seen = []
+
+        class FakeYDL(yt_dlp.YoutubeDL):  # the real class's helpers (option checks) stay; nothing is fetched
+            answer = None
+
+            def __init__(self, opts):
+                seen.append(opts)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def extract_info(self, url, download=False):
+                return FakeYDL.answer
+
+        old = yt_dlp.YoutubeDL
+        yt_dlp.YoutubeDL = FakeYDL  # noqa: F811
+        try:
+            for whisper in (False, True):
+                cfg = core.RunConfig(api_key="k", model="m", prompt="p", output_dir=".", use_whisper=whisper)
+                r = core.Runner(cfg, "", lambda *a: None, lambda *a: None, lambda m: None, threading.Event())
+                FakeYDL.answer = None
+                with self.assertRaises(RuntimeError):  # never a confusing "'NoneType' object has no attribute"
+                    r._fetch_info("https://www.youtube.com/watch?v=aaaaaaaaaaa")
+                FakeYDL.answer = {"id": "aaaaaaaaaaa"}
+                self.assertEqual(r._fetch_info("u"), {"id": "aaaaaaaaaaa"})
+                # transcribing looks a live stream up the way it will be recorded: from its start
+                self.assertEqual(bool(seen[-1].get("live_from_start")), whisper)
+        finally:
+            yt_dlp.YoutubeDL = old
+
     def test_ytdlp_options_have_no_login(self):
         try:
             import yt_dlp  # noqa: F401
@@ -507,6 +575,63 @@ class AccountSafetyTests(unittest.TestCase):
         for k in ("cookiefile", "cookiesfrombrowser", "username", "password", "usenetrc"):
             self.assertFalse(opts.get(k), k)
         self.assertEqual(opts["extractor_args"]["youtube"]["skip"], ["hls", "dash", "translated_subs"])
+
+
+class EmptyVideoInfoTests(FakeRunTests):
+    """yt-dlp can hand back nothing (None) for a video instead of raising; that must be a clear per-video failure."""
+
+    def test_options_make_failures_raise(self):
+        try:
+            import yt_dlp  # noqa: F401
+        except ImportError:
+            self.skipTest("yt-dlp not installed")
+        for base in (None, core.SAFE_AUDIO_ARGS):
+            opts = core.build_ydl_opts([], None, core._YtLogger(lambda *a: None), base)
+            self.assertIs(opts["ignoreerrors"], False)
+
+    def test_no_details_is_a_clear_failure(self):
+        import sys
+        import types
+
+        class FakeYDL:
+            def __init__(self, opts):
+                self.logger = opts["logger"]
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def extract_info(self, url, download=False):
+                self.logger.error("ERROR: [youtube] hPC9bES4qcQ: Requested format is not available")
+                return None
+
+        r = self.make("hPC9bES4qcQ")
+        del r._fetch_info  # use the real one
+        r._opts = lambda extra: {"logger": core._YtLogger(r.log)}
+        old = sys.modules.get("yt_dlp")
+        sys.modules["yt_dlp"] = types.SimpleNamespace(YoutubeDL=FakeYDL)
+        try:
+            sm = r.run()
+        finally:
+            if old is None:
+                sys.modules.pop("yt_dlp", None)
+            else:
+                sys.modules["yt_dlp"] = old
+        self.assertEqual(sm["failed"], 1)
+        text = "\n".join(m for _, m in self.logs)
+        self.assertIn("could not get video info", text)
+        self.assertIn("Requested format is not available", text)
+        self.assertNotIn("unexpected error", text)
+
+    def test_unexpected_error_says_where(self):
+        r = self.make("aaaaaaaaaaa")
+        r._fetch_info = lambda url: None  # a bug-shaped failure
+        sm = r.run()
+        self.assertEqual(sm["failed"], 1)
+        line = next(m for _, m in self.logs if "unexpected error" in m)
+        self.assertRegex(line, r"AttributeError in core\.py line \d+ \(_process_video\)")
 
 
 class SecurityTests(FakeRunTests):
@@ -939,7 +1064,7 @@ class GeminiDailyLimitTests(FakeRunTests):
         core.generate = gen
         sm = self.make("aaaaaaaaaaa\nbbbbbbbbbbb", min_stream_minutes=5).run()
         self.assertEqual(len(calls), 1)  # no retries, nothing sent for the second stream
-        self.assertEqual((sm["gemini_wait"], sm["waiting"]), ("out", 2))  # both wait for later, nothing failed
+        self.assertEqual((sm["gemini_wait"], sm["paused"]), ("out", 2))  # both wait for later, nothing failed
         self.assertEqual([v for v, _ in sm["waiting_list"]], ["aaaaaaaaaaa", "bbbbbbbbbbb"])
         self.assertTrue(any("midnight Pacific" in m for _, m in self.logs))
 
@@ -972,12 +1097,12 @@ class GeminiDailyLimitTests(FakeRunTests):
 
         def gen(*a):
             calls.append(1)
-            if len(calls) < 3:
+            if len(calls) < 2:
                 raise RuntimeError(self.MINUTE)
             return "ok text"
         core.generate = gen
         sm = self.make("aaaaaaaaaaa").run()
-        self.assertEqual((len(calls), sm["done"]), (3, 1))
+        self.assertEqual((len(calls), sm["done"]), (2, 1))
 
     def test_daily_limit_switches_to_backup_for_rest_of_run(self):
         models = []
@@ -1138,8 +1263,8 @@ class GeminiRetryTests(FakeRunTests):
         r._sleep = waits.append
         sm = r.run()
         self.assertEqual(sm["done"], 2)
-        # 3 tries on the busy model, then the backup; the busy model isn't asked again for the next stream
-        self.assertEqual(models, ["m", "m", "m", "lite", "lite"])
+        # 2 tries on the busy model, then the backup; the busy model isn't asked again for the next stream
+        self.assertEqual(models, ["m", "m", "lite", "lite"])
         self.assertGreater(cool["m"], __import__("time").time() + 14 * 60)
 
     def test_no_backup_gives_up_after_max_retries(self):
@@ -1152,7 +1277,7 @@ class GeminiRetryTests(FakeRunTests):
         r = self.make("aaaaaaaaaaa", max_retries=3)
         r._sleep = lambda s: None
         sm = r.run()
-        self.assertEqual((len(calls), sm["failed"], sm["waiting"], sm["gemini_wait"]), (3, 0, 1, "busy"))
+        self.assertEqual((len(calls), sm["failed"], sm["paused"], sm["gemini_wait"]), (3, 0, 1, "busy"))
 
     def test_uses_googles_retry_delay(self):
         waits = []
@@ -1162,23 +1287,25 @@ class GeminiRetryTests(FakeRunTests):
             n["i"] += 1
             if n["i"] == 1:
                 raise RuntimeError("429 RESOURCE_EXHAUSTED quotaId: 'GenerateRequestsPerMinutePerProjectPerModel'"
-                                   " {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '37s'}")
+                                   " {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '95s'}")
             return "ok text"
         core.generate = gen
         r = self.make("aaaaaaaaaaa")
         r._sleep = waits.append
         r.run()
-        self.assertIn(37.0, waits)
+        self.assertIn(95.0, waits)  # Google's wait when it's longer than the app's minute
 
-    def test_backoff_grows(self):
+    def test_retries_wait_a_minute_plus_a_little(self):
         waits = []
         core.generate = lambda *a: (_ for _ in ()).throw(RuntimeError("503 UNAVAILABLE"))
-        r = self.make("aaaaaaaaaaa", max_retries=3)
-        r._sleep = waits.append
-        r.run()
-        gemini_waits = [w for w in waits if w >= 20]
-        self.assertEqual(len(gemini_waits), 2)
-        self.assertGreater(gemini_waits[1], gemini_waits[0])
+        for _ in range(5):
+            r = self.make("aaaaaaaaaaa", max_retries=3, skip_existing=False)
+            r._sleep = lambda w: w >= 30 and waits.append(w)  # Gemini retries only
+            r.run()
+        self.assertEqual(len(waits), 10)  # 2 retries per run
+        for w in waits:
+            self.assertTrue(60 <= w <= 80, w)  # never less than a minute
+        self.assertGreater(len({round(w, 3) for w in waits}), 1)  # not always the same
 
     def test_retry_delay_parse(self):
         self.assertEqual(core.retry_delay_seconds("'retryDelay': '12.5s'"), 12.5)
@@ -1355,6 +1482,17 @@ class WorklistTests(unittest.TestCase):
         self.assertEqual(worklist.waiting(s), [])
         self.assertEqual(worklist.backlog(s)[0]["failed"], 1)
 
+    def test_paused_for_gemini_keeps_backlog_streams_and_retries_busy_soon(self):
+        s = {}
+        worklist.add_backlog(s, "u", "u", [("bbbbbbbbbbb", "Old")], now=self.T0)
+        worklist.apply_outcomes(s, {"bbbbbbbbbbb": "paused", "aaaaaaaaaaa": "paused"}, {"aaaaaaaaaaa": "New"},
+                                now=self.T0, paused_retry=worklist.BUSY_RETRY_SECONDS)
+        b = worklist.backlog(s)[0]
+        self.assertEqual([x["id"] for x in b["pending"]], ["bbbbbbbbbbb"])  # still to do, not "failed"
+        self.assertEqual(int(b.get("failed", 0)), 0)
+        self.assertEqual([w["id"] for w in worklist.waiting(s)], ["aaaaaaaaaaa"])
+        self.assertEqual(worklist.waiting(s)[0]["next_check"], self.T0 + 15 * 60)
+
     def test_run_cap_respected(self):
         s = {"backlog_per_day": 50}
         worklist.add_backlog(s, "u", "u", [(f"{i:011d}", "") for i in range(30)], now=self.T0)
@@ -1420,7 +1558,7 @@ class ModelProblemTests(FakeRunTests):
         r = self.make("aaaaaaaaaaa", problem_choice="ask", backup_model="b2")
         r._ask_problem = lambda kind, model, options: ("wait", "")
         sm = r.run()
-        self.assertEqual((sm["done"], sm["waiting"], sm["gemini_wait"]), (0, 1, "busy"))
+        self.assertEqual((sm["done"], sm["paused"], sm["gemini_wait"]), (0, 1, "busy"))
 
     def test_ask_and_cancel(self):
         self.busy_main()
@@ -1428,24 +1566,321 @@ class ModelProblemTests(FakeRunTests):
         r._ask_problem = lambda kind, model, options: ("cancel", "")
         sm = r.run()
         self.assertTrue(sm["stopped"])
-        self.assertEqual(sm["waiting"], 0)
+        self.assertEqual(sm["paused"], 0)
 
     def test_nobody_to_ask_means_wait(self):
         calls = self.busy_main()
         sm = self.make("aaaaaaaaaaa", problem_choice="ask", backup_model="b2").run()  # automatic run: no asker
-        self.assertEqual((sm["waiting"], sm["gemini_wait"]), (1, "busy"))
+        self.assertEqual((sm["paused"], sm["gemini_wait"]), (1, "busy"))
         self.assertNotIn("b2", calls)  # never silently uses another model
 
     def test_cooling_or_out_models_get_no_request(self):
+        calls = self.busy_main()
+        import time as _t
+        sm = self.make("aaaaaaaaaaa", problem_choice="backup", backup_model="b2", model_choices=("m", "b2", "b3"),
+                       cooloff={"m": _t.time() + 600, "b2": _t.time() + 600}).run()
+        # the model picked in Settings is always tried (twice); the cooling backup is skipped as a switch target
+        self.assertEqual((sm["done"], calls), (1, ["m", "m", "b3"]))
+        self.assertTrue(any("The backup model (b2) was busy a few minutes ago" in m for _, m in self.logs))
+        calls.clear()
+        core.generate = lambda key, model, system, transcript: calls.append(model) or "ok text"
+        sm = self.make("aaaaaaaaaaa", problem_choice="wait", out_today=("m",), skip_existing=False).run()
+        self.assertEqual((calls, sm["gemini_wait"]), ([], "out"))
+
+
+    def test_cooled_model_with_nothing_else_is_asked_anyway(self):
         calls = []
         core.generate = lambda key, model, system, transcript: calls.append(model) or "ok text"
         import time as _t
-        sm = self.make("aaaaaaaaaaa", problem_choice="backup", backup_model="b2",
-                       cooloff={"m": _t.time() + 600}).run()
-        self.assertEqual((sm["done"], calls), (1, ["b2"]))
-        calls.clear()
-        sm = self.make("aaaaaaaaaaa", problem_choice="wait", out_today=("m",), skip_existing=False).run()
-        self.assertEqual((calls, sm["gemini_wait"]), ([], "out"))
+        cool = {"m": _t.time() + 600}
+        sm = self.make("aaaaaaaaaaa", problem_choice="backup", backup_model="", model_choices=("m",),
+                       cooloff=cool).run()
+        self.assertEqual((sm["done"], calls), (1, ["m"]))  # one busy answer earlier doesn't block a whole run
+        self.assertNotIn("m", cool)
+
+    def test_backup_unusable_moves_to_the_next_free_model(self):
+        calls = self.busy_main()
+        import time as _t
+        sm = self.make("aaaaaaaaaaa", problem_choice="backup", backup_model="m", max_retries=1,
+                       model_choices=("gemini-4-argon", "big-flash", "m", "other-lite"),
+                       cooloff={"m": _t.time() - 1}).run()
+        self.assertEqual(sm["done"], 1)
+        self.assertEqual(calls, ["m", "other-lite"])  # another Lite model first, never the paid-only one
+
+    def test_backup_never_switches_to_a_paid_only_model(self):
+        calls = self.busy_main()
+        sm = self.make("aaaaaaaaaaa", problem_choice="backup", backup_model="", max_retries=1,
+                       model_choices=("gemini-4-argon",)).run()
+        self.assertEqual((sm["paused"], sm["gemini_wait"]), (1, "busy"))
+        self.assertNotIn("gemini-4-argon", calls)
+
+
+    def test_two_other_models_one_try_each_then_queue(self):
+        calls = []
+
+        def gen(key, model, system, transcript):
+            calls.append(model)
+            raise RuntimeError(self.BUSY)
+        core.generate = gen
+        sm = self.make("aaaaaaaaaaa", problem_choice="backup", backup_model="b-lite",
+                       model_choices=("m", "b-lite", "c-lite", "d", "e")).run()
+        self.assertEqual(calls, ["m", "m", "b-lite", "c-lite"])  # selected model twice, then 2 others once each
+        self.assertEqual((sm["paused"], sm["gemini_wait"]), (1, "busy"))
+
+    def test_second_other_model_answers(self):
+        calls = []
+
+        def gen(key, model, system, transcript):
+            calls.append(model)
+            if model != "d":
+                raise RuntimeError(self.BUSY)
+            return "ok text"
+        core.generate = gen
+        sm = self.make("aaaaaaaaaaa", problem_choice="backup", backup_model="b",
+                       model_choices=("m", "b", "d")).run()
+        self.assertEqual((sm["done"], calls), (1, ["m", "m", "b", "d"]))
+
+
+class ExtraCallsTests(FakeRunTests):
+    """A second, separate search for long non-debate calls, put in among the debate calls in time order."""
+    FORM = {"find": "a caller argues against the host", "min_minutes": "4", "detail_on": True,
+            "detail_label": "Stance"}
+    SWITCHES = {"extra_calls": True}
+    MAIN = ("Timestamps:\n\n00:00 – Intro\n\n00:12:30 – Mike – Christian – Length: ~22 minutes – Argues A\n\n"
+            "01:20:00 – Sue – Muslim – Length: ~17 minutes – Argues B\n")
+    EXTRAS = {"segments": [
+        {"start": "00:13:00", "end": "00:34:00", "name": "Mike", "summary": "same call as the debate one"},
+        {"start": "00:50:00", "end": "01:15:00", "name": "Fenrirson", "summary": "Talks about philosophy"},
+        {"start": "01:20:00", "end": "01:25:00", "name": "Shorty", "summary": "too short for an extra call"},
+    ]}
+
+    def run_with(self, answers, **kw):
+        sent = []
+
+        def fake_json(key, model, system, contents, thinking=True, schema=None):
+            sent.append((model, system))
+            a = answers.pop(0)
+            if isinstance(a, Exception):
+                raise a
+            return a
+        orig = core.generate_json
+        core.generate_json = fake_json
+        self.addCleanup(lambda: setattr(core, "generate_json", orig))
+        core.generate = lambda key, model, system, transcript: self.calls.append(system) or self.MAIN
+        opts = {"form": dict(self.FORM), "backup_model": "gemini-3.5-flash-lite", "topic_summaries": False,
+                **self.SWITCHES, **kw}
+        r = self.make("aaaaaaaaaaa", **opts)
+        sm = r.run()
+        return sm, sent
+
+    def test_long_friendly_call_goes_in_time_order_with_its_tag(self):
+        sm, sent = self.run_with([json.dumps(self.EXTRAS), json.dumps(self.EXTRAS)])
+        self.assertEqual(sm["done"], 1, self.logs)
+        text = Path(sm["saved"][0]).read_text(encoding="utf-8")
+        self.assertIn("00:50:00 – Fenrirson – Non-debate – Length: ~25 minutes – Talks about philosophy", text)
+        self.assertLess(text.index("Mike"), text.index("Fenrirson"))
+        self.assertLess(text.index("Fenrirson"), text.index("Sue"))
+        self.assertEqual(text.count("Mike"), 1)  # already listed as a debate call
+        self.assertNotIn("Shorty", text)  # under the extra calls' own minimum
+        self.assertTrue(all(m == "gemini-3.5-flash-lite" for m, _ in sent))
+        self.assertIn("at least 8 minutes", sent[0][1])
+        # the main search's instructions are exactly what they were
+        self.assertNotIn("Non-debate", self.calls[0])
+        self.assertNotIn("15", self.calls[0])
+
+    def test_a_problem_makes_the_stream_wait_with_its_main_list_kept(self):
+        sm, _ = self.run_with([RuntimeError("400 INVALID_ARGUMENT something odd")])
+        self.assertEqual((sm["saved"], sm["paused"], sm["gemini_wait"]), ([], 1, "busy"))
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(len(list(Path(self.tmp.name, ".partial").glob("*.json"))), 1)
+        sm, _ = self.run_with([json.dumps(self.EXTRAS)] * 2 + [json.dumps(getattr(self, "HOST", {}))])
+        self.assertEqual(sm["done"], 1, self.logs)
+        self.assertEqual(len(self.calls), 1)  # the main model wasn't asked again
+        self.assertTrue(any("Using the main list made earlier" in m for _, m in self.logs))
+
+    def test_a_flash_lite_model_busy_a_few_minutes_ago_is_still_used(self):
+        import time as _t
+        sm, sent = self.run_with([json.dumps(self.EXTRAS)] * 2 + [json.dumps(getattr(self, "HOST", {}))],
+                                 cooloff={"gemini-3.5-flash-lite": _t.time() + 600})
+        self.assertEqual(sm["done"], 1, self.logs)
+        self.assertTrue(sent)
+        self.assertFalse(any("No Flash-Lite model" in m for _, m in self.logs))
+
+    def test_off_means_no_extra_request(self):
+        sm, sent = self.run_with([], extra_calls=False)
+        self.assertEqual((sm["done"], sent), (1, []))
+
+    def test_dedupe_and_insert_helpers(self):
+        import prompt_builder as pb
+        extras = [{"start": 13 * 60, "end": 30 * 60}, {"start": 3000, "end": 4500}, {"start": 4900, "end": 5800}]
+        self.assertEqual([x["start"] for x in core.new_extra_calls(extras, self.MAIN)], [3000])
+        f = pb.normalize_form(dict(self.FORM, trailing_period=True))
+        rows = [(t, f"{core.fmt_ts(t)} – X{t}") for t in (9000, 3000, 4000)]
+        out = pb.insert_entries(self.MAIN + "\n\n.\n", f, rows)
+        starts = [t for t, _ in core.result_entries(out)]
+        self.assertEqual(starts, sorted(starts))
+        self.assertTrue(out.endswith("\n\n.\n"))
+        self.assertIn("X3000", pb.insert_entries("No qualifying segments found.\n", f, rows[1:2]))
+
+    def test_hand_edited_prompt_skips_it(self):
+        sm, sent = self.run_with([], form=None)
+        self.assertEqual((sm["done"], sent), (1, []))
+        self.assertTrue(any("need the guided Prompt form" in m for _, m in self.logs))
+
+
+class SavingTokensTests(ExtraCallsTests):
+    """The extra searches skip listed calls and use whichever Flash-Lite model has room this minute."""
+
+    def lines(self, hours=2):
+        return [f"[{core.fmt_ts(t)}] words said around here" for t in range(0, hours * 3600, 15)]
+
+    def test_listed_calls_are_left_out_with_a_minute_kept_at_each_edge(self):
+        lines = self.lines()
+        short, cut = core.cut_listed(lines, self.MAIN)
+        # Mike 00:12:30 for ~22 min (to 00:34:30) and Sue 01:20:00 for ~17 min (to 01:37:00), minus a minute each side
+        self.assertEqual(cut, (20 + 15) * 60)
+        kept = {ln[1:9] for ln in short if ln.startswith("[")}
+        self.assertIn("00:13:15", kept)  # Mike's first minute stays
+        self.assertNotIn("00:20:00", kept)
+        self.assertIn("00:33:45", kept)  # and his last minute
+        self.assertNotIn("01:30:00", kept)
+        self.assertIn("00:50:00", kept)  # between calls: kept
+        self.assertEqual(sum(1 for ln in short if ln.startswith("---")), 2)
+        self.assertLess(len(short), len(lines) * 0.75)
+
+    def test_entries_without_a_length_are_never_cut(self):
+        text = "Timestamps:\n\n00:12:30 – Mike – Argues A\n\n01:20:00 – Sue – Argues B\n"
+        short, cut = core.cut_listed(self.lines(), text)
+        self.assertEqual((cut, len(short)), (0, len(self.lines())))
+
+    def test_uses_the_other_flash_lite_model_when_one_is_near_its_limit(self):
+        r = self.make("aaaaaaaaaaa", backup_model="gemini-3.5-flash-lite",
+                      model_choices=("gemini-3.5-flash-lite", "gemini-3.1-flash-lite"))
+        r._model = "gemini-3.5-flash-lite"
+        r._lite_with_room(200_000)
+        self.assertEqual(r._model, "gemini-3.5-flash-lite")  # room: stays
+        core._SENT["gemini-3.5-flash-lite"] = [(__import__("time").time(), 200_000)]
+        r._lite_with_room(200_000)
+        self.assertEqual(r._model, "gemini-3.1-flash-lite")
+        self.assertTrue(any("near its per-minute limit" in m for _, m in self.logs))
+        core._SENT["gemini-3.1-flash-lite"] = [(__import__("time").time(), 200_000)]
+        r._model = "gemini-3.5-flash-lite"
+        r._lite_with_room(200_000)  # both near the limit: keeps the first and waits for it
+        self.assertEqual(r._model, "gemini-3.5-flash-lite")
+
+
+class HostSegmentsTests(ExtraCallsTests):
+    """The hosts' own segments and results announced on the show, from a separate search."""
+    SWITCHES = {"host_segments": True}
+    HOST = {"segments": [
+        {"start": "00:40:00", "end": "00:46:30", "host": "Jon", "type": "Announcement",
+         "summary": "Debate event in March"},
+        {"start": "00:55:00", "end": "01:02:00", "host": "", "type": "Monologue", "summary": "Fine-tuning"},
+        {"start": "00:13:00", "end": "00:20:00", "host": "Jon", "type": "Monologue", "summary": "during Mike's call"},
+        {"start": "01:10:00", "end": "01:11:30", "host": "Jon", "type": "Update", "summary": "too short"},
+        {"start": "01:40:00", "end": "01:52:00", "host": "Jon", "type": "Wrap-up", "summary": "Best and worst calls"},
+    ], "results": [
+        {"time": "01:44:00", "kind": "best", "names": ["Mike", "Fenrirson"]},
+        {"time": "01:47:00", "kind": "worst", "names": ["Dave"]},
+        {"time": "01:50:00", "kind": "bingo", "names": ["Sarah", "Tom", "Alex", "Extra"]},
+    ]}
+
+    def test_long_friendly_call_goes_in_time_order_with_its_tag(self):
+        sm, sent = self.run_with([json.dumps(self.HOST)])
+        self.assertEqual(sm["done"], 1, self.logs)
+        self.assertEqual(len(sent), 1)  # one request for a stream up to 2 hours
+        text = Path(sm["saved"][0]).read_text(encoding="utf-8")
+        self.assertIn("00:40:00 – Jon – Announcement – Length: ~6 minutes – Debate event in March", text)
+        self.assertIn("01:40:00 – Jon – Wrap-up – Length: ~12 minutes – Best and worst calls", text)
+        self.assertTrue(any(m.strip().startswith("01:50:00 – 🏆 BINGO WINNER") for _, m in self.logs))  # full lines
+        self.assertIn("01:44:00 – ⭐ Best callers: Mike, Fenrirson", text)
+        self.assertIn("01:47:00 – 💀 Worst caller: Dave", text)
+        self.assertIn("01:50:00 – 🏆 BINGO WINNER: Sarah 🏆 – 2nd place: Tom – 3rd place: Alex", text)
+        self.assertNotIn("Extra", text)
+        self.assertIn("00:55:00 – Host – Monologue – Length: ~7 minutes – Fine-tuning", text)  # name never said
+        self.assertNotIn("during Mike's call", text)  # overlaps a listed call
+        self.assertNotIn("too short", text)  # under 3 minutes
+        starts = [t for t, _ in core.result_entries(text)]
+        self.assertEqual(starts, sorted(starts))
+        self.assertNotIn("Monologue", self.calls[0])  # the main search's instructions are unchanged
+
+    def test_results_lines_keep_their_wording_when_summaries_are_shortened(self):
+        core.rewrite_summaries = lambda key, model, items: [x["summary"].upper() for x in items]
+        sm, _ = self.run_with([json.dumps(self.HOST)], topic_summaries=True)
+        text = Path(sm["saved"][0]).read_text(encoding="utf-8")
+        self.assertIn("🏆 BINGO WINNER: Sarah 🏆 – 2nd place: Tom – 3rd place: Alex", text)
+        self.assertIn("DEBATE EVENT IN MARCH", text)
+
+    def test_results_seen_in_two_parts_are_listed_once_and_spaced_for_chapters(self):
+        merged = core.merge_results([{"start": 100, "kind": "bingo", "names": ["A"]},
+                                     {"start": 105, "kind": "bingo", "names": ["A", "B", "C"]}])
+        self.assertEqual(merged, [{"start": 105, "kind": "bingo", "names": ["A", "B", "C"]}])
+        self.assertEqual(core.free_time(100, [95, 105]), 120)
+        self.assertEqual(core.free_time(100, [80]), 100)
+
+    def test_off_means_no_extra_request(self):
+        sm, sent = self.run_with([], host_segments=False)
+        self.assertEqual((sm["done"], sent), (1, []))
+
+    def test_dedupe_and_insert_helpers(self):
+        pass  # covered by ExtraCallsTests
+
+
+class PerMinuteLimitTests(FakeRunTests):
+    """Free keys' per-minute limit on how much text a model is sent: waited out, never a failure."""
+    TPM = ("429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'You exceeded your current quota. * Quota "
+           "exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_input_token_count, "
+           "limit: 250000', 'details': [{'quotaId': 'GenerateContentInputTokensPerModelPerMinute-FreeTier'}, "
+           "{'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '38s'}]}}")
+
+    def test_waited_out_even_with_one_try(self):
+        calls, waits = [], []
+
+        def gen(key, model, system, transcript):
+            calls.append(model)
+            if len(calls) == 1:
+                raise RuntimeError(self.TPM)
+            return "ok text"
+        core.generate = gen
+        r = self.make("aaaaaaaaaaa", max_retries=1)
+        r._sleep = lambda w: w >= 30 and waits.append(w)
+        sm = r.run()
+        self.assertEqual((sm["done"], calls), (1, ["m", "m"]))
+        self.assertTrue(60 <= waits[0] <= 80, waits)
+        self.assertTrue(any("not counted as a try" in m and "too much text" in m for _, m in self.logs))
+
+    def test_kept_hitting_it_switches_model(self):
+        calls = []
+
+        def gen(key, model, system, transcript):
+            calls.append(model)
+            if model == "m":
+                raise RuntimeError(self.TPM)
+            return "ok text"
+        core.generate = gen
+        sm = self.make("aaaaaaaaaaa", problem_choice="backup", backup_model="b").run()
+        self.assertEqual(sm["done"], 1)
+        self.assertEqual(calls, ["m"] * (core.MINUTE_LIMIT_TRIES + 1) + ["b"])
+
+    def test_big_requests_to_one_model_are_spaced_out(self):
+        waits = []
+        r = self.make("aaaaaaaaaaa")
+        r._sleep = waits.append
+        r._pace("m", 150_000)
+        r._pace("other", 150_000)  # each model has its own limit
+        self.assertEqual(waits, [])
+        r._pace("m", 150_000)  # 300K in a minute would go over
+        self.assertEqual(len(waits), 1)
+        self.assertTrue(55 <= waits[0] <= 61, waits)
+        self.assertTrue(any("per-minute limit" in m for _, m in self.logs))
+
+    def test_small_requests_never_wait(self):
+        waits = []
+        r = self.make("aaaaaaaaaaa")
+        r._sleep = waits.append
+        for _ in range(20):
+            r._pace("m", 5_000)
+        self.assertEqual(waits, [])
 
 
 class PlanSplitTests(unittest.TestCase):
@@ -1634,6 +2069,58 @@ RESULT = ("Timestamps:\n\n00:00 – Intro\n\n"
           "act-and-potency arguments for God.\n\n.\n")
 
 
+class AiChatByHandTests(unittest.TestCase):
+    """"AI chat (copy and paste)": the text to paste, and reading the chat's answer back."""
+
+    def test_package_layout(self):
+        text = core.build_package("Find calls over {min_minutes}", "[00:00:05] hello", "My stream", 3723,
+                                  topic_rule=True)
+        self.assertTrue(text.startswith("Stream: My stream\nStream length: 01:02:03\n"))
+        # transcript first, then the instructions, then the closing reminder
+        self.assertLess(text.index("[00:00:05] hello"), text.index("INSTRUCTIONS"))
+        self.assertIn(core.TOPIC_SUMMARY_RULE, text)
+        self.assertTrue(core.looks_like_package(text))
+        self.assertEqual(core.package_duration(text), 3723)
+        self.assertNotIn(core.TOPIC_SUMMARY_RULE, core.build_package("p", "t"))
+        self.assertIsNone(core.package_duration(core.build_package("p", "t")))
+
+    def test_clean_answer(self):
+        chat = ("Here are the timestamps:\n\n```\nTimestamps:\n\n00:00 – Intro\n\n00:12:30 – Sam – ~14 minutes\n"
+                "```\n\nLet me know if you'd like changes!")
+        self.assertEqual(core.clean_pasted_answer(chat, "Timestamps:"),
+                         "Timestamps:\n\n00:00 – Intro\n\n00:12:30 – Sam – ~14 minutes\n")
+        # no header: a short line of chat before the list goes; the closing period stays
+        self.assertEqual(core.clean_pasted_answer("Sure!\n00:00 – Intro\n00:10:00 – A\n\n\n.\n\nHope that helps"),
+                         "00:00 – Intro\n00:10:00 – A\n\n\n.\n")
+        # a clean answer is kept exactly
+        clean = "Timestamps:\n\n00:00 – Intro\n\n01:02:03 – Jo – ~9 minutes\n"
+        self.assertEqual(core.clean_pasted_answer(clean, "Timestamps:"), clean)
+        self.assertEqual(core.clean_pasted_answer("No qualifying segments found.", "Timestamps:"),
+                         "No qualifying segments found.\n")
+
+    def test_save_answer(self):
+        with tempfile.TemporaryDirectory() as d:
+            pkg = Path(d, "My stream [aaaaaaaaaaa]" + core.PACKAGE_SUFFIX)
+            pkg.write_text(core.build_package("p", "[00:00:05] hi", "My stream", 600), encoding="utf-8")
+            self.assertEqual([p for _, p in core.list_packages(d)], [str(pkg)])
+            self.assertEqual(core.list_results(d), [])  # a text for the AI chat isn't a result
+            self.assertEqual(core.package_title(str(pkg)), "My stream")
+            with self.assertRaises(ValueError):  # forgot to copy the chat's answer
+                core.save_pasted_answer(str(pkg), pkg.read_text(encoding="utf-8"))
+            with self.assertRaises(ValueError):
+                core.save_pasted_answer(str(pkg), "  ")
+            out, warnings = core.save_pasted_answer(str(pkg), "00:00 – Intro\n00:20:00 – Past the end\n")
+            self.assertEqual(out.name, "My stream [aaaaaaaaaaa].txt")
+            self.assertEqual(core.video_id_from_result(str(out)), "aaaaaaaaaaa")  # times link to the stream
+            self.assertFalse(pkg.exists())
+            self.assertTrue(warnings)  # 00:20:00 is after the end of a 10-minute stream
+            self.assertEqual(core.find_existing_output(d, "aaaaaaaaaaa"), out.name)
+
+    def test_setting(self):
+        self.assertFalse(core.RunConfig.from_settings({}).by_hand)
+        self.assertTrue(core.RunConfig.from_settings({"ai_mode": "chat"}).by_hand)
+
+
 class TopicSummaryTests(unittest.TestCase):
     FORM = {"summary_on": True, "length_on": True, "name_on": True, "detail_on": True, "separator": "–"}
 
@@ -1698,6 +2185,51 @@ class LitePartsRunTests(LiteHelperRunTests):
         self.assertTrue(any("5 overlapping parts" in m for _, m in self.logs), self.logs)
 
 
+class AiChatByHandRunTests(FakeRunTests):
+    def test_run_saves_text_for_the_chat_without_gemini(self):
+        r = self.make("aaaaaaaaaaa\nbbbbbbbbbbb", by_hand=True)
+        r.cfg.api_key = r.cfg.model = ""  # no Gemini key needed
+        sm = r.run()
+        self.assertEqual(sm["done"], 1, self.logs)
+        self.assertEqual(self.calls, [])  # nothing sent to Gemini
+        self.assertEqual(self.rewrites, [])
+        self.assertEqual(sm["saved"], [])
+        self.assertEqual(len(sm["packages"]), 1)
+        pkg = Path(sm["packages"][0])
+        self.assertTrue(pkg.name.endswith("[aaaaaaaaaaa]" + core.PACKAGE_SUFFIX), pkg.name)
+        text = pkg.read_text(encoding="utf-8")
+        self.assertIn("caller one", text)
+        self.assertIn("find 4 min calls", text)
+        self.assertEqual(core.package_duration(text), 7200)
+        # not a result yet, so the next run makes it again instead of skipping the stream
+        self.assertIsNone(core.find_existing_output(self.tmp.name, "aaaaaaaaaaa"))
+
+
+    def test_text_for_the_chat_includes_extra_steps(self):
+        r = self.make("aaaaaaaaaaa", by_hand=True, form=TopicSummaryTests.FORM)
+        r.cfg.api_key = r.cfg.model = ""
+        r.cfg.extra_calls, r.cfg.extra_minutes, r.cfg.extra_tag = True, 8, "Non-debate"
+        r.cfg.host_segments, r.cfg.host_minutes = True, 15
+        sm = r.run()
+        text = Path(sm["packages"][0]).read_text(encoding="utf-8")
+        self.assertEqual(self.calls, [])
+        self.assertIn("EXTRA CALLS: also list every other conversation of at least 8 minutes", text)
+        self.assertIn("– Non-debate – Length: ~X minutes", text)
+        self.assertIn("HOST SEGMENTS: also list stretches of at least 15 minutes", text)
+        self.assertIn("BINGO WINNER", text)
+        # the extra steps come after the main instructions and before the closing reminder
+        self.assertLess(text.index("INSTRUCTIONS"), text.index("EXTRA STEPS"))
+        self.assertLess(text.index("EXTRA STEPS"), text.index("Read the whole transcript"))
+        self.assertTrue(any("includes extra calls and host segments" in m for _, m in self.logs), self.logs)
+
+    def test_text_for_the_chat_without_extra_steps(self):
+        r = self.make("aaaaaaaaaaa", by_hand=True, form=TopicSummaryTests.FORM)
+        r.cfg.api_key = r.cfg.model = ""
+        r.cfg.extra_calls = r.cfg.host_segments = False
+        text = Path(r.run()["packages"][0]).read_text(encoding="utf-8")
+        self.assertNotIn("EXTRA STEPS", text)
+
+
 class TopicSummaryRunTests(FakeRunTests):
     def run_with(self, rewrite, **kw):
         core.generate = lambda key, model, system, transcript: RESULT
@@ -1722,13 +2254,45 @@ class TopicSummaryRunTests(FakeRunTests):
         self.assertEqual(seen[0][1][1], {"about": "Sephu – Theist", "summary": RESULT.split(" – ")[-1].split("\n")[0]})
         self.assertEqual(sent, [("sent", "m"), ("sent", "gemini-3.5-flash-lite")])
 
-    def test_problems_keep_the_original_summaries(self):
-        for rewrite in (lambda k, m, i: ["only one"],  # wrong count
-                        lambda k, m, i: (_ for _ in ()).throw(RuntimeError("400 INVALID_ARGUMENT"))):
-            text, _ = self.run_with(rewrite)
-            self.assertEqual(text, RESULT)
+    def test_problems_make_the_stream_wait_then_it_finishes_later(self):
+        for bad in (lambda k, m, i: ["only one"],  # wrong count
+                    lambda k, m, i: (_ for _ in ()).throw(RuntimeError("400 INVALID_ARGUMENT"))):
+            mains = []
+            core.generate = lambda key, model, system, transcript: mains.append(model) or RESULT
+            core.rewrite_summaries = bad
+            r = self.make("aaaaaaaaaaa", form=TopicSummaryTests.FORM, model_choices=("m", "gemini-3.5-flash-lite"))
+            sm = r.run()
+            self.assertEqual((sm["saved"], sm["paused"]), ([], 1))  # not saved without the step it was asked for
+            core.rewrite_summaries = lambda k, m, i: [x["summary"].upper() for x in i]
+            r = self.make("aaaaaaaaaaa", form=TopicSummaryTests.FORM, model_choices=("m", "gemini-3.5-flash-lite"))
+            sm = r.run()
+            self.assertEqual(mains, ["m"])  # the main list was kept: the main model isn't asked again
+            self.assertIn("CONTINGENCY", Path(sm["saved"][0]).read_text(encoding="utf-8"))
+            self.assertEqual(list(Path(self.tmp.name, ".partial").glob("*.json")), [])
             for f in Path(self.tmp.name).glob("*.txt"):
                 f.unlink()
+
+    def test_saved_without_the_step_after_waiting_twice(self):
+        core.generate = lambda key, model, system, transcript: RESULT
+        core.rewrite_summaries = lambda k, m, i: (_ for _ in ()).throw(RuntimeError("503 UNAVAILABLE"))
+        for expect_saved in (False, False, True):
+            r = self.make("aaaaaaaaaaa", form=TopicSummaryTests.FORM, model_choices=("m", "gemini-3.5-flash-lite"))
+            r._sleep = lambda w: None
+            sm = r.run()
+            self.assertEqual(bool(sm["saved"]), expect_saved)
+        self.assertEqual(Path(sm["saved"][0]).read_text(encoding="utf-8"), RESULT)
+        self.assertTrue(any("saved without them" in m for _, m in self.logs))
+
+    def test_a_changed_prompt_starts_over(self):
+        core.generate = lambda key, model, system, transcript: RESULT
+        core.rewrite_summaries = lambda k, m, i: ["only one"]
+        self.make("aaaaaaaaaaa", form=TopicSummaryTests.FORM, model_choices=("m", "gemini-3.5-flash-lite")).run()
+        mains = []
+        core.generate = lambda key, model, system, transcript: mains.append(model) or RESULT
+        core.rewrite_summaries = lambda k, m, i: [x["summary"] for x in i]
+        form = dict(TopicSummaryTests.FORM, find="something else")
+        sm = self.make("aaaaaaaaaaa", form=form, model_choices=("m", "gemini-3.5-flash-lite")).run()
+        self.assertEqual((len(sm["saved"]), mains), (1, ["m"]))
 
     def test_off_or_hand_edited_prompt_means_no_request(self):
         text, sent = self.run_with(None, topic_summaries=False)
@@ -1742,14 +2306,14 @@ class TopicSummaryRunTests(FakeRunTests):
 class BusySwitchTests(LiteHelperRunTests):
     def test_switch_from_lite_skips_the_check_request_and_shows_progress(self):
         statuses = []
-        r, sent = self.make_lite([RuntimeError("503 UNAVAILABLE. The model is overloaded.")] * 3
+        r, sent = self.make_lite([RuntimeError("503 UNAVAILABLE. The model is overloaded.")] * 2
                                  + [json.dumps(LiteHelperTests.LITE)], problem_choice="backup",
                                  backup_model="gemini-3.8-flash")
         r._sleep = lambda s: None
         r.status = statuses.append
         sm = r.run()
         self.assertEqual(sm["done"], 1, self.logs)
-        self.assertEqual([m for m, _, _ in sent], ["gemini-3.5-flash-lite"] * 3 + ["gemini-3.8-flash"])  # no 2nd pass
+        self.assertEqual([m for m, _, _ in sent], ["gemini-3.5-flash-lite"] * 2 + ["gemini-3.8-flash"])  # no 2nd pass
         self.assertTrue(any("asking it now" in m for _, m in self.logs))
 
     def test_switch_to_lite_uses_the_helper(self):

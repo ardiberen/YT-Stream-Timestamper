@@ -254,5 +254,178 @@ class LinkTranscribeTests(unittest.TestCase):
         self.assertTrue(Path(self.out, "Old Stream [bbbbbbbbbbb].txt").exists())
 
 
+def make_live_m4a(path, seconds, gap_after=None, gap=0):
+    """A fragmented AAC recording like a live stream's audio (2-second pieces). With gap_after, the recording's
+    times jump ahead by `gap` seconds after that many seconds, as if a piece were missing."""
+    import av
+    import numpy as np
+
+    rate = 48000
+    out = av.open(str(path), "w", format="mp4",
+                  options={"movflags": "frag_keyframe+empty_moov+default_base_moof", "frag_duration": "2000000"})
+    st = out.add_stream("aac", rate=rate)
+    st.layout = "mono"
+    data = (np.sin(np.arange(seconds * rate) / 20) * 0.3).astype(np.float32)
+
+    def mux(packets):
+        for pkt in packets:
+            if gap_after is not None and pkt.pts is not None and pkt.pts >= gap_after * rate:
+                pkt.pts += gap * rate  # the encoder numbers packets itself, so the gap is made here
+                pkt.dts += gap * rate
+            out.mux(pkt)
+
+    for i in range(0, len(data), 1024):
+        fr = av.AudioFrame.from_ndarray(data[i:i + 1024].reshape(1, -1), format="flt", layout="mono")
+        fr.rate, fr.pts = rate, i
+        mux(st.encode(fr))
+    mux(st.encode(None))
+    out.close()
+
+
+def write_slowly(data: bytes, part: Path, final: Path, rec: dict, finished: threading.Event, step=4000):
+    """Pretend to be the live download: the file grows piece by piece under its .part name, then is renamed."""
+    import time
+
+    for i in range(0, len(data), step):
+        with open(part, "ab") as fh:
+            fh.write(data[i:i + step])
+        rec["paths"] = [part, final]
+        time.sleep(0.003)
+    os.replace(part, final)
+    rec["paths"] = [final]
+    finished.set()
+
+
+@unittest.skipUnless(HAVE_AV, "PyAV/NumPy not installed")
+class LiveStreamTests(unittest.TestCase):
+    """A stream that's still live: read the recording while it's written, transcribe it as it comes in."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.out = self.tmp.name
+        self.src = Path(self.out, "src.m4a")
+        make_live_m4a(self.src, 65)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def follow(self, data, chunk=30):
+        part, final = Path(self.out, "rec.m4a.part"), Path(self.out, "rec.m4a")
+        rec, finished = {"paths": []}, threading.Event()
+        t = threading.Thread(target=write_slowly, args=(data, part, final, rec, finished))
+        t.start()
+        reader = tr.GrowingFile(lambda: list(rec["paths"]), finished, poll=0.01)
+        chunks = list(tr.iter_stream_chunks(reader, chunk))
+        t.join()
+        return chunks, reader
+
+    def test_reads_a_recording_while_it_grows(self):
+        chunks, reader = self.follow(self.src.read_bytes())
+        self.assertEqual([at for at, _ in chunks], [0, 30, 60])
+        total = sum(len(c) for _, c in chunks) / tr.SAMPLE_RATE
+        self.assertAlmostEqual(total, 65, delta=0.2)
+        self.assertEqual(reader.pos, self.src.stat().st_size)  # read to the end, across the rename
+
+    def test_missing_piece_is_filled_with_silence(self):
+        holey = Path(self.out, "holey.m4a")
+        make_live_m4a(holey, 40, gap_after=20, gap=10)  # 40 s of sound over 50 s of stream time
+        chunks, _ = self.follow(holey.read_bytes())
+        total = sum(len(c) for _, c in chunks) / tr.SAMPLE_RATE
+        self.assertAlmostEqual(total, 50, delta=0.3)
+
+    def test_stop_while_waiting_for_more(self):
+        stop, finished = threading.Event(), threading.Event()
+        reader = tr.GrowingFile(lambda: [], finished, stop, poll=0.01)
+        threading.Timer(0.05, stop.set).start()
+        with self.assertRaises(tr.Stopped):
+            reader.read(100)
+
+    def test_transcribe_stream(self):
+        final = Path(self.out, "Transcripts", "Live [aaaaaaaaaaa].srt")
+        seen = []
+        partial, got = tr.transcribe_stream(tr.iter_stream_chunks(str(self.src), 30), final, FakeModel(),
+                                            progress=seen.append)
+        self.assertEqual(partial.name, "Live [aaaaaaaaaaa].srt.partial")
+        self.assertAlmostEqual(got, 65, delta=0.2)
+        self.assertEqual([round(x) for x in seen], [30, 60, 65])
+        lines = core.parse_caption_text(partial.read_text(encoding="utf-8"), ".srt")
+        self.assertEqual(lines[-1], "[00:01:00] words at 0")
+
+
+@unittest.skipUnless(HAVE_AV, "PyAV/NumPy not installed")
+class LiveLinkTests(unittest.TestCase):
+    """'Transcribe the links' with a stream that's still live: record from the start -> transcript -> result."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.out = self.tmp.name
+        self.sent = []
+        self.old = (core.generate, tr.load_model, tr.CHUNK_SECONDS)
+        core.generate = lambda key, model, system, transcript: self.sent.append(transcript) or "00:00 – Intro\n"
+        tr.load_model = lambda name, folder=None: FakeModel()
+        src = Path(self.out, "src.m4a")
+        make_live_m4a(src, 65)
+        self.data = src.read_bytes()
+        src.unlink()
+
+    def tearDown(self):
+        core.generate, tr.load_model, tr.CHUNK_SECONDS = self.old
+        self.tmp.cleanup()
+
+    def runner(self, record=None, use_whisper=True):
+        cfg = core.RunConfig(api_key="k", model="m", prompt="p", output_dir=self.out, delay_min=0, delay_max=0,
+                             use_whisper=use_whisper)
+        logs = []
+        r = core.Runner(cfg, "aaaaaaaaaaa", lambda m, l="info": logs.append(m), lambda *a: None, lambda m: None,
+                        threading.Event())
+        r._sleep = lambda s: None
+        r._fetch_info = lambda url: {"title": "Live: Debate?", "live_status": "is_live"}
+
+        def fake_record(vid, url, folder, rec, finished):
+            write_slowly(self.data, folder / f"{vid}.m4a.part", folder / f"{vid}.m4a", rec, finished)
+
+        r._record_live = record or fake_record
+        return r, logs
+
+    def test_live_link_to_result(self):
+        r, logs = self.runner()
+        sm = r.run()
+        self.assertEqual((sm["done"], sm["waiting"]), (1, 0), logs)
+        srt = Path(self.out, "Transcripts", "Live Debate [aaaaaaaaaaa].srt")
+        self.assertTrue(srt.exists(), logs)
+        self.assertEqual(list(Path(self.out, "Transcripts", "audio").iterdir()), [])  # the recording is deleted
+        self.assertTrue(Path(self.out, "Live Debate [aaaaaaaaaaa].txt").exists())
+        self.assertIn("[00:00:00] words at 0", self.sent[0])
+        self.assertTrue(any("records it from the start" in m for m in logs))
+        # under an hour of stream: no progress line per piece in the log (the status line shows those)
+        self.assertFalse(any("live: transcribed up to" in m for m in logs), logs)
+
+    def test_stream_that_cant_be_recorded_waits(self):
+        def refuse(vid, url, folder, rec, finished):
+            rec["error"] = RuntimeError("ERROR: Requested format is not available")
+            finished.set()
+
+        r, logs = self.runner(refuse)
+        sm = r.run()
+        self.assertEqual((sm["done"], sm["waiting"]), (0, 1), logs)
+        self.assertEqual(sm["waiting_list"], [("aaaaaaaaaaa", "Live: Debate?")])
+        self.assertTrue(any("may not allow rewinding" in m for m in logs), logs)
+        self.assertEqual(self.sent, [])
+
+    def test_youtube_block_while_recording_stops_the_run(self):
+        def blocked(vid, url, folder, rec, finished):
+            rec["error"] = RuntimeError("ERROR: Sign in to confirm you're not a bot")
+            finished.set()
+
+        r, _ = self.runner(blocked)
+        self.assertTrue(r.run()["blocked"])
+
+    def test_captions_run_still_waits_for_a_live_stream(self):
+        r, logs = self.runner(use_whisper=False)
+        sm = r.run()
+        self.assertEqual(sm["waiting"], 1)
+        self.assertTrue(any("Transcribe a recording" in m for m in logs), logs)
+
+
 if __name__ == "__main__":
     unittest.main()

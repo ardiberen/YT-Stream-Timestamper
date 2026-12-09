@@ -17,6 +17,7 @@ from typing import Optional
 import usage
 
 CHECK_EVERY_SECONDS = 3600
+BUSY_RETRY_SECONDS = 15 * 60  # a stream paused because Gemini was busy: busy spells usually pass within minutes
 WAIT_GIVE_UP_HOURS = 48
 BACKLOG_PER_DAY = 5
 FINISHED = ("done", "skipped", "failed")
@@ -175,13 +176,24 @@ def plan_split(s: dict, max_videos: int = 20, waiting_ok: bool = True, backlog_o
 
 
 def apply_outcomes(s: dict, outcomes: dict, waiting_titles: dict | None = None,
-                   now: Optional[float] = None) -> None:
-    """Update both lists from a run's {video id: done | skipped | failed | waiting}."""
+                   now: Optional[float] = None, paused_retry: Optional[float] = None) -> None:
+    """Update both lists from a run's {video id: done | skipped | failed | waiting | paused}. "paused": the run
+    stopped for Gemini (busy or out of requests), not for the captions, so a backlog stream simply stays in the
+    backlog, and a new one waits on the waiting list, tried again after paused_retry seconds when given."""
     now = _now(now)
     waiting_titles = waiting_titles or {}
     waiting_ids = {w["id"] for w in waiting(s)}
     day = _day(s, now)
     for vid, status in outcomes.items():
+        if status == "paused":
+            in_backlog = any(p["id"] == vid for b in backlog(s) for p in b.get("pending", []))
+            if vid in waiting_ids or not in_backlog:
+                add_waiting(s, vid, waiting_titles.get(vid, ""), now)
+                if paused_retry:
+                    for w in waiting(s):
+                        if w["id"] == vid:
+                            w["next_check"] = now + paused_retry
+            continue
         if status == "waiting":
             in_backlog = any(p["id"] == vid for b in backlog(s) for p in b.get("pending", []))
             if vid in waiting_ids or not in_backlog:

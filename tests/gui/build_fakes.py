@@ -195,6 +195,8 @@ class CTkOptionMenu(_W):
     _cls = "CTkOptionMenu"
 class CTkComboBox(_W):
     _cls = "CTkComboBox"
+class CTkSegmentedButton(_W):
+    _cls = "CTkSegmentedButton"
 class CTkEntry(_W):
     _cls = "CTkEntry"
     def get(self): return self.kw["textvariable"].get() if self.kw.get("textvariable") else ""

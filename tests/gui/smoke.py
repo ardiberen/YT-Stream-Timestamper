@@ -265,23 +265,50 @@ if not _tr.available():
     a.transcribe_recording()
     check(messagebox.CALLS and "isn't included" in messagebox.CALLS[-1][1], "explains when Whisper isn't in this copy")
 
-print("7f. transcribe prompt and its tick box")
+print("7f. transcribe prompt: speech model and what happens next")
 asked = []
 a._ask_choice = lambda title, msg, options, check=None, select=None: asked.append((msg, [k for k, _, _ in options], check, select)) or "cancel"
+_avail = _tr.available
+_tr.available = lambda: True  # the window only; it's cancelled, so nothing is transcribed
 a.urls_box.buf = ""
-a.transcribe_recording() if _tr.available() else None
+a.transcribe_recording()
 a.urls_box.buf = "https://youtu.be/aaaaaaaaaaa"
-if _tr.available():
-    a.transcribe_recording()
-    check(asked[-1][1] == ["links", "file", "cancel"], "links in the box: offers them, a file, or cancel")
-    check(asked[0][1] == ["file", "cancel"], "no links: choose a file or cancel")
-    check(asked[-1][2][1] is a.v_then_ts and a.v_then_ts.get(), "'also find the timestamps' is ticked by default")
-    check(asked[-1][3][1] is a.v_whisper and asked[-1][3][2] == ["base", "small"], "base/small picker in the window")
+a.transcribe_recording()
+check(asked[-1][1] == ["links", "file", "cancel"], "links in the box: offers them, a file, or cancel")
+check(asked[0][1] == ["file", "cancel"], "no links: choose a file or cancel")
+speech, then = asked[-1][3]
+check(speech[1] is a.v_whisper and speech[2] == ["base", "small"], "base/small picker in the window")
+check(then[2] == list(appmod.THEN_CHOICES.values()), "'Then:' offers Gemini, the AI chat text, or nothing")
+check(then[1].get() == appmod.THEN_CHOICES["gemini"], "it starts on the Settings choice (Gemini)")
 check(a.s.get("transcribe_then_timestamps", True) is True, "setting defaults to doing everything in one go")
-a.v_then_ts.set(False)
-a.collect()
-check(a.s["transcribe_then_timestamps"] is False, "unticking it is remembered")
-a.v_then_ts.set(True)
+
+def pick_then(value):
+    def answer(title, msg, options, check=None, select=None):
+        select[1][1].set(value)
+        return "cancel"
+    return answer
+a._ask_choice = pick_then(appmod.THEN_CHOICES["chat"])
+a.transcribe_recording()
+check(a.s["ai_mode"] == "chat" and a.v_side_mode.get() == "AI chat" and a.s["transcribe_then_timestamps"],
+      "picking the AI chat text is the same switch as Settings and the sidebar")
+check(a.side_model.kw.get("state") == "disabled", "the sidebar's model pickers grey out for the AI chat")
+a._ask_choice = pick_then(appmod.THEN_CHOICES["none"])
+a.transcribe_recording()
+check(a.s["transcribe_then_timestamps"] is False and a.s["ai_mode"] == "chat", "transcript only is remembered")
+a._ask_choice = lambda title, msg, options, check=None, select=None: asked.append(select[1][1].get()) or "cancel"
+a.transcribe_recording()
+check(asked[-1] == appmod.THEN_CHOICES["none"], "next time it starts on transcript only")
+a._ask_choice = pick_then(appmod.THEN_CHOICES["gemini"])
+a.transcribe_recording()
+check(a.s["ai_mode"] == "gemini" and a.v_then_ts.get(), "back to Gemini")
+check(a.side_model.kw.get("state") == "normal", "the model pickers are back")
+a._side_mode_changed("AI chat")
+check(a.s["ai_mode"] == "chat" and a.v_ai_mode.get() == appmod.AI_MODES["chat"], "the sidebar switch changes "
+      "Settings → AI too")
+a.v_ai_mode.set(appmod.AI_MODES["gemini"])
+check(a.v_side_mode.get() == "Gemini", "and Settings changes the sidebar switch")
+a.persist()
+_tr.available = _avail
 a.urls_box.buf = ""
 
 print("7g. a busy model: ask, use another, remember")
@@ -326,9 +353,19 @@ check(a.s["model_cooloff"].get(a.s["model"], 0) > time.time(), "the busy model c
 asked.clear(); used.clear()
 a.start()
 pump(lambda: a.btn_start.kw.get("state") == "normal", timeout=15)
-check(not asked and used == [lite, lite], "next run: no question, no request to the cooling model, and the "
-      "Flash-Lite helper's two requests: %r" % used)
+check(not asked and used == [a.s["model"], a.s["model"], lite, lite],
+      "next run: no question, the model picked in Settings still gets its 2 tries, then the remembered backup "
+      "with the Flash-Lite helper's two requests: %r" % used)
 a.s["model_problem_choice"] = "ask"; a.v_problem.set(appmod.PROBLEM_CHOICES["ask"]); a.s["model_cooloff"] = {}
+a.v_host_segments.set(True); a.v_extra_calls.set(False); a._save_run_switches()
+check(a.s["host_segments"] is True and a.s["extra_calls"] is False, "Run page switches are remembered")
+check(core.RunConfig.from_settings(a.s).host_segments, "the run uses the Host segments switch")
+a.v_host_segments.set(False); a._save_run_switches()
+old_model, old_backup = a.s["model"], a.s.get("backup_model", "")
+a.v_model.set("gemini-3.8-flash"); a.v_backup.set("gemini-3.1-flash-lite"); a._side_models_changed()
+check(a.s["model"] == "gemini-3.8-flash" and a.s["backup_model"] == "gemini-3.1-flash-lite",
+      "models picked in the sidebar are saved")
+a.v_model.set(old_model); a.v_backup.set(old_backup or appmod.NO_BACKUP); a._side_models_changed()
 core.generate, core.generate_json = _gen, _gj7
 a.v_skip.set(True)
 a.urls_box.buf = ""
@@ -349,6 +386,92 @@ core.generate_json = _gj
 check(worklist.backlog(a.s)[0]["done"] == 1, "the backlog counts it as done")
 a.s["backlog"] = []
 core.generate = _gen
+
+print("7i. AI chat by hand: copy the text out, paste the answer back")
+import ui_common
+clip = {"text": ""}
+ui_common.write_clipboard = lambda w, t: clip.update(text=t) or True
+ui_common.read_clipboard = lambda w: clip["text"]
+sent = []
+core.generate = lambda *a: sent.append(a) or "x"
+a.v_key.set("")  # no Gemini key needed
+a.v_ai_mode.set(appmod.AI_MODES[core.AI_MODE_BY_HAND])
+a.urls_box.buf = "hhhhhhhhhhh"
+a.v_skip.set(True)
+a.start()
+pump(lambda: a.btn_start.kw.get("state") == "normal", timeout=10)
+check(a.s["ai_mode"] == "chat" and not sent, "no Gemini request and no key needed")
+check("ready for the AI chat" in a.status_lbl.kw["text"], "status says ready for the AI chat: " + a.status_lbl.kw["text"])
+check("Paste into AI chat (1)" in a.btn_view.kw["text"], "View results button points to it")
+check(a.banner.gridded and "ready for the AI chat" in a.banner_lbl.kw["text"], "banner explains the next step")
+a.show_page("results")
+pkg = a._selected_result
+check(pkg.endswith("[hhhhhhhhhhh]" + core.PACKAGE_SUFFIX), "the text for the AI chat is listed and selected: " + pkg)
+check(a._package_bar.gridded and not a._result_bar.gridded, "Copy / Paste buttons shown instead of the result ones")
+a.copy_package()
+check("<<<TRANSCRIPT" in clip["text"] and "hello" in clip["text"], "Copy for AI chat puts prompt + transcript on "
+      "the clipboard")
+messagebox.CALLS.clear()
+a.paste_answer()  # still the text for the AI chat on the clipboard
+check(messagebox.CALLS and "copy the answer first" in messagebox.CALLS[-1][1] and os.path.exists(pkg),
+      "pasting before copying the chat's answer explains what to do")
+clip["text"] = "Here you go:\n\nTimestamps:\n\n00:00:05 – Caller – Christian – Length: ~5 minutes\n"
+a.paste_answer()
+res = a._selected_result
+check(res.endswith("[hhhhhhhhhhh].txt") and not os.path.exists(pkg), "the answer is saved as the result")
+check(a._result_bar.gridded and not a._package_bar.gridded, "the normal result buttons are back")
+check(a.view_box.tags.get("ts_link"), "its times are clickable")
+check(Path(res).read_text(encoding="utf-8").startswith("Timestamps:"), "chat before the list was removed")
+opened.clear()
+a.v_chat_url.set("https://chatgpt.com")
+a.open_chat()
+a.v_chat_url.set("not a link")
+a.open_chat()
+check(opened == ["https://chatgpt.com", core.DEFAULT_CHAT_URL], "Open AI chat opens the chosen site (or the default "
+      "for a bad link): %r" % opened)
+a.v_ai_mode.set(appmod.AI_MODES[core.AI_MODE_GEMINI])
+a.v_key.set("GOODKEY")
+core.generate = _gen
+a.urls_box.buf = ""
+
+print("7j. Queue page: a waiting stream from a transcript file, or transcribed now")
+a.v_ai_mode.set(appmod.AI_MODES[core.AI_MODE_BY_HAND])
+a.v_key.set("")
+a.s["waiting"] = []
+worklist.add_waiting(a.s, "jjjjjjjjjjj", "Waiting stream")
+a.show_page("queue")
+labels = [w.kw.get("text") for w in a.waiting_rows.winfo_children()]
+check("Transcribe now" in labels and "Use a transcript file…" in labels, "waiting streams get both buttons")
+srt = Path(tmp, "my transcript.srt")
+srt.write_text("1\n00:00:05,000 --> 00:00:09,000\nhello there\n", encoding="utf-8")
+filedialog.RETURN["askopenfilename"] = str(srt)
+a.waiting_from_file(worklist.waiting(a.s)[0])
+pump(lambda: a.btn_start.kw.get("state") == "normal", timeout=10)
+copied = Path(a._transcripts_dir(), "Waiting stream [jjjjjjjjjjj].srt")
+check(copied.exists(), "the file is copied into Transcripts with the stream's name")
+pkgs = [p for _, p in core.list_packages(a.s["output_dir"])]
+check(any(p.endswith("Waiting stream [jjjjjjjjjjj]" + core.PACKAGE_SUFFIX) for p in pkgs),
+      "it follows the current choice: the text for the AI chat is made: %r" % pkgs)
+check(worklist.waiting(a.s) == [], "and the stream leaves the waiting list")
+filedialog.RETURN["askopenfilename"] = ""
+worklist.add_waiting(a.s, "kkkkkkkkkkk", "Live one")
+started = []
+_start, _ready, _avail = a.start, a._whisper_ready, _tr.available
+a.start = lambda **kw: started.append(kw) or True
+a._whisper_ready = lambda: True
+_tr.available = lambda: True
+_yes = messagebox.ANSWERS.get("askyesno")
+messagebox.ANSWERS["askyesno"] = True
+a.transcribe_waiting("kkkkkkkkkkk")
+check(started == [{"whisper": True, "link_ids": ["kkkkkkkkkkk"]}], "Transcribe now transcribes just that stream: %r"
+      % started)
+check(any("AI chat" in c[1] for c in messagebox.CALLS[-1:]), "and says the AI chat text comes next")
+a.start, a._whisper_ready, _tr.available = _start, _ready, _avail
+messagebox.ANSWERS["askyesno"] = _yes
+a.s["waiting"] = []
+a.v_ai_mode.set(appmod.AI_MODES[core.AI_MODE_GEMINI])
+a.v_key.set("GOODKEY")
+a.show_page("run")
 
 print("8. relaunch")
 a._on_close()

@@ -5,6 +5,8 @@
 * Each finished piece is written to "<name>.srt.partial" straight away, with a small progress file next to it. If
   the app is closed (or Stop is pressed), the next try continues from the last finished piece.
 * When it's done, the partial file becomes "<name>.srt": a normal caption file the app (or anything else) reads.
+* A stream that's still live can be followed: the recording is read while it's being written (GrowingFile) and
+  transcribed 10 minutes at a time as it comes in, so the transcript is ready right when the stream ends.
 * The speech model is downloaded from Hugging Face the first time a model size is used (the app asks first) and
   kept in the app's settings folder. Nothing else is downloaded.
 """
@@ -13,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+import time
 from pathlib import Path
 from typing import Callable, Iterator, Optional
 
@@ -188,6 +191,21 @@ def iter_chunks(recording: str, start: float = 0.0, chunk_seconds: int = 0) -> I
 
 
 # ---------------------------------------------------------------- the job
+def _transcribe_piece(model, at: float, samples, n: int, language: str, stop: Optional[threading.Event]):
+    """One piece of audio starting at `at` seconds -> (caption entries in .srt form, the last entry number)."""
+    segments, _info = model.transcribe(samples, language=language or None, vad_filter=True, beam_size=1,
+                                       condition_on_previous_text=False)
+    lines = []
+    for seg in segments:
+        if stop is not None and stop.is_set():
+            raise Stopped()  # this piece isn't saved; it's redone next time
+        text = seg.text.strip()
+        if text:
+            n += 1
+            lines.append(f"{n}\n{_srt_time(at + seg.start)} --> {_srt_time(at + seg.end)}\n{text}\n")
+    return lines, n
+
+
 def transcribe(recording: str, out_dir: str, model=None, model_name: str = DEFAULT_MODEL, language: str = "",
                progress: Callable[[float, Optional[float]], None] = lambda done, total: None,
                stop: Optional[threading.Event] = None, log: Callable[[str], None] = lambda m: None) -> Path:
@@ -210,16 +228,7 @@ def transcribe(recording: str, out_dir: str, model=None, model_name: str = DEFAU
         for at, samples in chunks:
             if stop is not None and stop.is_set():
                 raise Stopped()
-            segments, _info = model.transcribe(samples, language=language or None, vad_filter=True, beam_size=1,
-                                               condition_on_previous_text=False)
-            lines = []
-            for seg in segments:
-                if stop is not None and stop.is_set():
-                    raise Stopped()  # this piece isn't saved; it's redone next time
-                text = seg.text.strip()
-                if text:
-                    n += 1
-                    lines.append(f"{n}\n{_srt_time(at + seg.start)} --> {_srt_time(at + seg.end)}\n{text}\n")
+            lines, n = _transcribe_piece(model, at, samples, n, language, stop)
             done = at + len(samples) / SAMPLE_RATE
             with open(partial, "a", encoding="utf-8") as fh:
                 fh.write("\n".join(lines) + ("\n" if lines else ""))
@@ -236,6 +245,129 @@ def transcribe(recording: str, out_dir: str, model=None, model_name: str = DEFAU
     except OSError:
         pass
     return final
+
+
+# ---------------------------------------------------------------- a stream that's still live
+class GrowingFile:
+    """Reads a recording that is still being written (a live stream being downloaded), like `tail -f`: at the end
+    of what's there so far it waits for more, until `finished` is set. Only read() is offered, so the decoder
+    reads it front to back as a stream and never seeks.
+
+    The file is opened for each read and closed again, so the downloader can rename it when it's done (Windows
+    can't rename a file another program has open). `locate()` gives the paths it may be under right now, e.g. the
+    download's ".part" name and then its final name."""
+
+    def __init__(self, locate: Callable[[], list], finished: threading.Event,
+                 stop: Optional[threading.Event] = None, poll: float = 1.0):
+        self.locate, self.finished, self.stop, self.poll = locate, finished, stop, poll
+        self.pos = 0
+        self.waiting = False  # True while it has read everything recorded so far (it has caught up)
+
+    def _read_at(self, n: int) -> bytes:
+        for p in self.locate() or []:
+            try:
+                with open(p, "rb") as fh:
+                    fh.seek(self.pos)
+                    return fh.read(n)
+            except (FileNotFoundError, PermissionError):
+                continue  # renamed (or being renamed) just now: try the next name
+        return b""
+
+    def read(self, n: int = 65536) -> bytes:
+        n = n if n and n > 0 else 65536
+        while True:
+            if self.stop is not None and self.stop.is_set():
+                raise Stopped()
+            done = self.finished.is_set()  # checked before reading, so the last bytes written are never missed
+            data = self._read_at(n)
+            if data:
+                self.pos += len(data)
+                self.waiting = False
+                return data
+            if done:
+                return b""
+            self.waiting = True
+            time.sleep(self.poll)
+
+
+GAP_SECONDS = 1.5  # a jump in the recording's own times longer than this is filled with silence
+
+
+def iter_stream_chunks(source, chunk_seconds: int = 0) -> Iterator:
+    """Like iter_chunks, for a recording read front to back as it comes in (a GrowingFile). Times start at the
+    first sound in the recording. If a piece of the recording is missing (its times jump ahead), the gap is
+    filled with silence, so later captions still line up with the stream."""
+    import av
+    import numpy as np
+
+    chunk_seconds = chunk_seconds or CHUNK_SECONDS
+    need = chunk_seconds * SAMPLE_RATE
+    with av.open(source, metadata_errors="ignore") as c:
+        streams = [s for s in c.streams if s.type == "audio"]
+        if not streams:
+            raise ValueError("This recording has no sound track.")
+        stream = streams[0]
+        resampler = av.AudioResampler(format="s16", layout="mono", rate=SAMPLE_RATE)
+        buf: list = []
+        have = 0  # samples waiting in buf
+        sent = 0  # samples already given out
+        t0 = None
+
+        def add(arr):
+            nonlocal have
+            buf.append(arr)
+            have += len(arr)
+
+        def take(frames):
+            for rf in frames or []:
+                add(rf.to_ndarray().reshape(-1))
+
+        for frame in c.decode(stream):
+            t = frame.time
+            if t is not None:
+                if t0 is None:
+                    t0 = t
+                gap = (t - t0) - (sent + have) / SAMPLE_RATE
+                if gap > GAP_SECONDS:
+                    add(np.zeros(int(gap * SAMPLE_RATE), dtype=np.int16))
+            take(resampler.resample(frame))
+            while have >= need:
+                allarr = np.concatenate(buf)
+                yield sent / SAMPLE_RATE, allarr[:need].astype(np.float32) / 32768.0
+                rest = allarr[need:]
+                buf[:] = [rest]
+                have = len(rest)
+                sent += need
+        take(resampler.resample(None))
+        if have:
+            yield sent / SAMPLE_RATE, np.concatenate(buf).astype(np.float32) / 32768.0
+
+
+def transcribe_stream(chunks: Iterator, final: Path, model, language: str = "",
+                      progress: Callable[[float], None] = lambda done: None,
+                      stop: Optional[threading.Event] = None) -> tuple[Path, float]:
+    """Transcribe pieces as they come in (iter_stream_chunks) into "<final>.partial", saving each piece straight
+    away. -> (the .partial file, seconds of audio transcribed). The caller renames it to `final` once the whole
+    recording is in. Raises Stopped if `stop` is set."""
+    final = Path(final)
+    partial = final.with_name(final.name + ".partial")
+    partial.parent.mkdir(parents=True, exist_ok=True)
+    partial.write_text("", encoding="utf-8")
+    n, done = 0, 0.0
+    try:
+        for at, samples in chunks:
+            if stop is not None and stop.is_set():
+                raise Stopped()
+            lines, n = _transcribe_piece(model, at, samples, n, language, stop)
+            with open(partial, "a", encoding="utf-8") as fh:
+                fh.write("\n".join(lines) + ("\n" if lines else ""))
+            done = at + len(samples) / SAMPLE_RATE
+            progress(done)
+    finally:
+        close = getattr(chunks, "close", None)
+        if close:
+            close()
+    return partial, done
 
 
 def selftest() -> list[str]:

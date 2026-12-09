@@ -73,6 +73,8 @@ DEFAULTS = {
     "api_key": "",  # plain text in memory only; saved to disk encrypted as api_key_enc when possible
     "api_key_enc": "",
     "model": "gemini-4-hydrogen",
+    "ai_mode": "gemini",  # how timestamps are found: "gemini" (automatic) or "chat" (copy and paste into any AI chat)
+    "chat_url": "https://claude.ai/new",  # the page the "Open AI chat" button opens
     "output_dir": "",  # filled in by load()
     "min_stream_minutes": 40,
     "min_segment_minutes": 4,
@@ -86,7 +88,8 @@ DEFAULTS = {
     "last_blocked": 0,  # epoch seconds when YouTube last limited this connection (cool-down warning)
     "skip_existing": True,
     "save_transcript": False,
-    "max_retries": 3,
+    "max_retries": 2,  # tries for the selected model when Gemini is busy (1 retry, at least a minute later)
+    "retries_default_v2": False,  # True once an old install's untouched 3 was moved to the new default
     "merge_seconds": 15,  # caption lines are merged into blocks this long before they're sent (0 = off)
     "gemini_usage": {},  # requests sent today per model (see usage.py)
     "auto_runs": True,  # Queue page: run waiting/backlog streams on their own while the app is open
@@ -97,6 +100,12 @@ DEFAULTS = {
     "auto_day": {},  # today's backlog count / daily-limit pause (Pacific date)
     "whisper_model": "base",
     "transcribe_then_timestamps": True,
+    "extra_calls": False,  # Run page: also list other long calls (a separate Flash-Lite search)
+    "extra_calls_minutes": 8,
+    "extra_calls_tag": "Non-debate",
+    "host_segments": False,  # Run page: also list host monologues, announcements, the wrap-up and results
+    "host_segments_minutes": 4,
+    "addon_defaults_v2": False,  # True once the first test builds' 15 / 3 minute defaults were moved to 8 / 4
     "topic_summaries": True,  # guided form: one-line summaries shortened to just the topics (1 small request)
     "lite_helper": True,  # Flash-Lite models: segments as data, app does the maths, plus a checking pass
     # a model is busy / out of requests: ask | backup | wait | cancel. Default: switch to the backup (Flash-Lite)
@@ -219,6 +228,17 @@ def load(path: Path | None = None) -> dict:
         if data.get("model_problem_choice") == "ask":
             data["model_problem_choice"] = DEFAULTS["model_problem_choice"]
         data["problem_default_v2"] = True
+    if not data.get("addon_defaults_v2"):
+        if data.get("extra_calls_minutes") == 15:
+            data["extra_calls_minutes"] = DEFAULTS["extra_calls_minutes"]
+        if data.get("host_segments_minutes") == 3:
+            data["host_segments_minutes"] = DEFAULTS["host_segments_minutes"]
+        data["addon_defaults_v2"] = True
+    # Older versions tried a busy model 3 times; now it's 2 (then other models get one try each).
+    if not data.get("retries_default_v2"):
+        if data.get("max_retries") == 3:
+            data["max_retries"] = DEFAULTS["max_retries"]
+        data["retries_default_v2"] = True
     if not data.get("output_dir"):
         data["output_dir"] = default_output_dir()
     # the API key lives in memory as plain text; on disk it is encrypted when possible
