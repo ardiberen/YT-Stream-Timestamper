@@ -24,10 +24,50 @@ DEFAULT_FORM = {
     "trailing_period": False,
     "chapters": True,  # add a 00:00 first line so YouTube makes chapters from a description
     "chapter_intro": "Intro",
+    "known_names": "",  # names and handles that may come up, as spelling hints ("Jon (host), Hospital Sushi")
     "intro_summary": False,  # the 00:00 line also says what the intro is about ("00:00 – Intro – Topics ...")
 }
 
 INTRO_SUMMARY_CHARS = 150
+
+
+def known_names(text: str) -> list[tuple[str, str]]:
+    """The Known names box ("Jon (host), Ardiberen (chatter)", or one per line) -> [(name, note)]. Commas inside
+    brackets stay in the note."""
+    out, buf, depth = [], "", 0
+    for ch in (text or "") + ",":
+        if ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth = max(0, depth - 1)
+        if ch in ",;\n" and depth == 0:
+            item = " ".join(buf.split())
+            buf = ""
+            if not item:
+                continue
+            m = re.match(r"^(.*?)\s*[(\[](.*)[)\]]\s*$", item)
+            name, note = (m.group(1).strip(), m.group(2).strip()) if m else (item, "")
+            if name and name.lower() not in {n.lower() for n, _ in out}:
+                out.append((name, note))
+            continue
+        buf += ch
+    return out[:80]
+
+
+def names_hint(text: str) -> str:
+    """Spelling hints for the AI from the Known names box, or "" if it's empty."""
+    names = known_names(text)
+    if not names:
+        return ""
+    return "\n".join(["NAMES THAT MAY COME UP: when a name you hear sounds like one of these, spell it this way "
+                      "(the note in brackets says who it is). These are only spellings: don't add anyone who isn't "
+                      "in the transcript, and two people with names that sound alike can still be different "
+                      "people."] + [f"- {n}" + (f" ({note})" if note else "") for n, note in names])
+
+
+def whisper_hotwords(text: str) -> str:
+    """The Known names as Whisper hints: just the names, comma-separated."""
+    return ", ".join(n for n, _ in known_names(text))
 
 
 def intro_summary_on(form: dict) -> bool:

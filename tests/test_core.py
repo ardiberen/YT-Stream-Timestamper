@@ -1802,7 +1802,7 @@ class ExtraCallsAtEndTests(ExtraCallsTests):
             pkg.write_text(core.build_package("p", "[00:00:05] hi", "S", 7200), encoding="utf-8")
             answer = ("Timestamps:\n\n00:00 – Intro\n\n00:10:00 – K – Non-debate – Length: ~9 minutes – y\n\n"
                       "00:20:00 – A – Christian – Length: ~9 minutes – x\n")
-            out, _ = core.save_pasted_answer(str(pkg), answer, "Timestamps:",
+            out, _, _ = core.save_pasted_answer(str(pkg), answer, "Timestamps:",
                                              lambda t: pb.group_tagged_at_end(t, {}, "Non-debate"))
             self.assertIn("Non-debate calls:\n\n00:10:00 – K", out.read_text(encoding="utf-8"))
 
@@ -2244,12 +2244,62 @@ class AiChatByHandTests(unittest.TestCase):
                 core.save_pasted_answer(str(pkg), pkg.read_text(encoding="utf-8"))
             with self.assertRaises(ValueError):
                 core.save_pasted_answer(str(pkg), "  ")
-            out, warnings = core.save_pasted_answer(str(pkg), "00:00 – Intro\n00:20:00 – Past the end\n")
+            out, warnings, notes = core.save_pasted_answer(str(pkg), "00:00 – Intro\n00:20:00 – Past the end\n")
+            self.assertEqual(notes, "")
+            self.assertFalse(core.notes_path(out).exists())
             self.assertEqual(out.name, "My stream [aaaaaaaaaaa].txt")
             self.assertEqual(core.video_id_from_result(str(out)), "aaaaaaaaaaa")  # times link to the stream
             self.assertFalse(pkg.exists())
             self.assertTrue(warnings)  # 00:20:00 is after the end of a 10-minute stream
             self.assertEqual(core.find_existing_output(d, "aaaaaaaaaaa"), out.name)
+
+    NOTES = ("I read the whole transcript. Some notes so you can check this against your app's output:\n\n"
+             "* Missing name: the captions lost the name of the top-rated caller.\n"
+             "* Judgment calls, so check these:\n"
+             "   * I counted the bingo rulings at 01:11 as an Announcement.\n"
+             "* Name spellings are my best guess from the captions.")
+    LIST = ("Timestamps:\n\n00:00 – Intro\n\n00:13:28 – Universal Man – Christian – Length: ~26 minutes – x\n\n"
+            "10:00:15 – 💀 Worst callers: A, B")
+
+    def _save(self, answer):
+        d = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(d, ignore_errors=True))
+        pkg = Path(d, "S [aaaaaaaaaaa]" + core.PACKAGE_SUFFIX)
+        pkg.write_text(core.build_package("p", "[00:00:05] hi", "S", 40000), encoding="utf-8")
+        out, _, notes = core.save_pasted_answer(str(pkg), answer, "Timestamps:")
+        return d, out, notes
+
+    def test_notes_after_the_closing_period(self):
+        d, out, notes = self._save(self.LIST + "\n\n\n.\n\n" + self.NOTES + "\n")
+        text = out.read_text(encoding="utf-8")
+        self.assertTrue(text.endswith("10:00:15 – 💀 Worst callers: A, B\n\n\n.\n"), text)
+        self.assertNotIn("Missing name", text)
+        self.assertTrue(notes.startswith("I read the whole transcript"))
+        self.assertIn("01:11", notes)
+        self.assertEqual(core.notes_path(out).read_text(encoding="utf-8").strip(), notes)
+        self.assertEqual([p for _, p in core.list_results(d)], [str(out)])  # the notes file isn't a result
+
+    def test_notes_without_a_period(self):
+        _, out, notes = self._save(self.LIST + "\n\n" + self.NOTES)
+        self.assertNotIn("Missing name", out.read_text(encoding="utf-8"))
+        self.assertIn("Missing name", notes)
+
+    def test_notes_heading(self):
+        _, out, notes = self._save(self.LIST + "\n\n\n.\n\n**Notes:**\n- Kellyn listed as Non-debate.")
+        self.assertEqual(notes, "- Kellyn listed as Non-debate.")
+        _, out, notes = self._save(self.LIST + "\n\nNotes: one name was unclear.")
+        self.assertEqual(notes, "one name was unclear.")
+        self.assertNotIn("unclear", out.read_text(encoding="utf-8"))
+
+    def test_short_chat_is_not_notes(self):
+        _, out, notes = self._save(self.LIST + "\n\nLet me know if you'd like any changes!")
+        self.assertEqual(notes, "")
+        self.assertNotIn("Let me know", out.read_text(encoding="utf-8"))
+
+    def test_package_asks_for_notes_after_the_list(self):
+        text = core.build_package("p", "[00:00:05] hi", "S", 600)
+        self.assertIn('"Notes:"', text)
+        self.assertNotIn("no notes after it", text)
 
     def test_setting(self):
         self.assertFalse(core.RunConfig.from_settings({}).by_hand)
@@ -2474,3 +2524,29 @@ class BusySwitchTests(LiteHelperRunTests):
         r.status = statuses.append
         self.assertEqual(r._interruptible(lambda: (_t.sleep(5.6), "ok")[1], waiting="Waiting for m's answer"), "ok")
         self.assertTrue(any(x.startswith("Waiting for m's answer… 0:05") for x in statuses), statuses)
+
+
+class KnownNamesTests(unittest.TestCase):
+    """The Prompt page's Known names: spelling hints for the AI and for Whisper."""
+    TEXT = "Jon (host), Ardiberen (chatter, bingo player)\nHospital Sushi; Jon (dup)"
+
+    def test_parse(self):
+        self.assertEqual(pb.known_names(self.TEXT),
+                         [("Jon", "host"), ("Ardiberen", "chatter, bingo player"), ("Hospital Sushi", "")])
+        self.assertEqual(pb.known_names("  "), [])
+        self.assertEqual(pb.whisper_hotwords(self.TEXT), "Jon, Ardiberen, Hospital Sushi")
+
+    def test_hint_in_every_prompt(self):
+        self.assertEqual(pb.names_hint(""), "")
+        sys_prompt = core.build_system_prompt("Find {min_minutes}", 5, self.TEXT)
+        self.assertIn("Find 5", sys_prompt)
+        self.assertIn("- Ardiberen (chatter, bingo player)", sys_prompt)
+        self.assertIn("don't add anyone", sys_prompt)
+        self.assertTrue(sys_prompt.endswith(core.INJECTION_GUARD))
+        self.assertEqual(core.build_system_prompt("Find", 5), "Find\n\n" + core.INJECTION_GUARD)
+
+    def test_from_settings(self):
+        self.assertEqual(core.RunConfig.from_settings({}).known_names, "")
+        c = core.RunConfig.from_settings({"form": {"known_names": "Jon (host)"}})
+        self.assertEqual(c.known_names, "Jon (host)")
+        self.assertEqual(core.RunConfig.from_settings({"form": "bad"}).known_names, "")

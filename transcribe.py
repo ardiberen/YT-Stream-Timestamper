@@ -191,10 +191,13 @@ def iter_chunks(recording: str, start: float = 0.0, chunk_seconds: int = 0) -> I
 
 
 # ---------------------------------------------------------------- the job
-def _transcribe_piece(model, at: float, samples, n: int, language: str, stop: Optional[threading.Event]):
-    """One piece of audio starting at `at` seconds -> (caption entries in .srt form, the last entry number)."""
+def _transcribe_piece(model, at: float, samples, n: int, language: str, stop: Optional[threading.Event],
+                      hotwords: str = ""):
+    """One piece of audio starting at `at` seconds -> (caption entries in .srt form, the last entry number).
+    hotwords: names to listen for (the Prompt page's Known names), so they're spelled the same way."""
+    kw = {"hotwords": hotwords} if hotwords else {}
     segments, _info = model.transcribe(samples, language=language or None, vad_filter=True, beam_size=1,
-                                       condition_on_previous_text=False)
+                                       condition_on_previous_text=False, **kw)
     lines = []
     for seg in segments:
         if stop is not None and stop.is_set():
@@ -208,7 +211,8 @@ def _transcribe_piece(model, at: float, samples, n: int, language: str, stop: Op
 
 def transcribe(recording: str, out_dir: str, model=None, model_name: str = DEFAULT_MODEL, language: str = "",
                progress: Callable[[float, Optional[float]], None] = lambda done, total: None,
-               stop: Optional[threading.Event] = None, log: Callable[[str], None] = lambda m: None) -> Path:
+               stop: Optional[threading.Event] = None, log: Callable[[str], None] = lambda m: None,
+               hotwords: str = "") -> Path:
     """Transcribe (or continue transcribing) `recording`. Returns the finished .srt path.
 
     Raises Stopped if `stop` is set; everything finished so far is kept for next time."""
@@ -228,7 +232,7 @@ def transcribe(recording: str, out_dir: str, model=None, model_name: str = DEFAU
         for at, samples in chunks:
             if stop is not None and stop.is_set():
                 raise Stopped()
-            lines, n = _transcribe_piece(model, at, samples, n, language, stop)
+            lines, n = _transcribe_piece(model, at, samples, n, language, stop, hotwords)
             done = at + len(samples) / SAMPLE_RATE
             with open(partial, "a", encoding="utf-8") as fh:
                 fh.write("\n".join(lines) + ("\n" if lines else ""))
@@ -345,7 +349,7 @@ def iter_stream_chunks(source, chunk_seconds: int = 0) -> Iterator:
 
 def transcribe_stream(chunks: Iterator, final: Path, model, language: str = "",
                       progress: Callable[[float], None] = lambda done: None,
-                      stop: Optional[threading.Event] = None) -> tuple[Path, float]:
+                      stop: Optional[threading.Event] = None, hotwords: str = "") -> tuple[Path, float]:
     """Transcribe pieces as they come in (iter_stream_chunks) into "<final>.partial", saving each piece straight
     away. -> (the .partial file, seconds of audio transcribed). The caller renames it to `final` once the whole
     recording is in. Raises Stopped if `stop` is set."""
@@ -358,7 +362,7 @@ def transcribe_stream(chunks: Iterator, final: Path, model, language: str = "",
         for at, samples in chunks:
             if stop is not None and stop.is_set():
                 raise Stopped()
-            lines, n = _transcribe_piece(model, at, samples, n, language, stop)
+            lines, n = _transcribe_piece(model, at, samples, n, language, stop, hotwords)
             with open(partial, "a", encoding="utf-8") as fh:
                 fh.write("\n".join(lines) + ("\n" if lines else ""))
             done = at + len(samples) / SAMPLE_RATE

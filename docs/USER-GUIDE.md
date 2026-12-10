@@ -55,8 +55,17 @@ If Gemini keeps saying "busy", let an AI chat you already use (Claude, ChatGPT, 
 2. Open **Results**. Streams waiting for an answer are at the top. Click one, then **1. Copy for AI chat**.
 3. Click **Open AI chat** (Settings → AI → **AI chat site** picks which site; Claude by default), start a new chat, paste and send.
 4. When the answer is done, copy it (the chat's copy button under the answer), then click **2. Paste the answer** in the app. It's saved like any other result, with clickable times and the same checks.
+   If the chat wrote notes after the list (unclear names, judgment calls), they're kept out of the timestamps: the app shows them after pasting and saves them next to the result as `<name>.notes.txt`.
 
 Good to know: a long stream is a big message, so free chat plans may only take a few in a row, and some chats can't take the longest ones at all. If a chat says it's too long, raise Settings → AI requests → **Merge captions into** (e.g. to 30 seconds) and make the text again.
+
+## Getting names spelled right
+
+Names come from speech, so the AI often has to guess how a caller or viewer spells their handle. On the Prompt page, put the names that come up often in **Known names**, separated by commas, with a note in brackets about who each one is:
+
+`Jon (host), Ardiberen (chatter, bingo player), Hospital Sushi (caller)`
+
+The AI (Gemini, the Flash-Lite searches and the AI chat text) gets them as spellings to use when it hears a name that sounds like one. It isn't told to add anyone, and names that sound alike can still be different people (a caller named John isn't turned into the host Jon), so check names before posting. When the app transcribes audio itself (Transcribe a recording, live streams, Transcribe now), the speech-to-text step gets the same names, so they're spelled right in the transcript too. YouTube's own captions can't be changed this way.
 
 ## Extra calls and host segments
 

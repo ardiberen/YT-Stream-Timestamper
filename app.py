@@ -838,8 +838,13 @@ class App(ctk.CTk):
                   "Required. Example: a caller argues against the host  /  the host interviews a guest")
         r = field(r, "What should it ignore?", "ignore", "Optional. Example: the host, ads, intros")
         # stays editable in Advanced mode ({min_minutes} still uses it)
-        field(r, "Minimum length (minutes)", "min_minutes", "Shorter segments are left out. 0 = keep everything.",
-              width=90, track=False)
+        r = field(r, "Minimum length (minutes)", "min_minutes", "Shorter segments are left out. 0 = keep everything.",
+                  width=90, track=False)
+        # also used in Advanced mode and by the speech-to-text step
+        field(r, "Known names", "known_names",
+              "Optional. Names and handles that may come up, with a note in brackets, separated by commas. Example: "
+              "Jon (host), Ardiberen (chatter), Hospital Sushi (caller). The AI and the speech-to-text step use them "
+              "as spellings when they hear a name that sounds like one; they don't add anyone.", track=False)
 
         # each line
         o, i = ui.card(sc, "Each line includes", "The start time is always included.")
@@ -1380,6 +1385,7 @@ class App(ctk.CTk):
         self._append_log(f"Transcribing {os.path.basename(path)} on this PC with Whisper ({model}). It's saved as it "
                          "goes, so if the app is closed it continues where it stopped next time.", "info")
         lang = self.s.get("caption_lang", "en")
+        names = pb.normalize_form(self.s.get("form") if isinstance(self.s.get("form"), dict) else None)["known_names"]
         stop = self.stop_event
 
         def work():
@@ -1389,6 +1395,7 @@ class App(ctk.CTk):
                 self.q.put(("status", "Loading the speech model…"))
                 m = transcribe.load_model(model)
                 srt = transcribe.transcribe(path, out, model=m, model_name=model, language=lang, stop=stop,
+                                            hotwords=pb.whisper_hotwords(names),
                                             progress=lambda d, t: self.q.put(("tprogress", d, t)),
                                             log=lambda msg: self.q.put(("log", msg, "info")))
                 self.q.put(("transcribed", path, str(srt)))
@@ -1953,7 +1960,7 @@ class App(ctk.CTk):
             form, tag = self.s.get("form"), self.s.get("extra_calls_tag") or "Non-debate"
             tidy = lambda t: pb.group_tagged_at_end(t, form, tag)  # noqa: E731
         try:
-            out, warnings = core.save_pasted_answer(path, ui.read_clipboard(self), header, tidy)
+            out, warnings, notes = core.save_pasted_answer(path, ui.read_clipboard(self), header, tidy)
         except ValueError as e:
             messagebox.showinfo(APP_NAME, str(e))
             return
@@ -1963,8 +1970,15 @@ class App(ctk.CTk):
         self._append_log(f"Saved the AI chat's answer: {out.name}", "ok")
         self._pending_select = str(out)
         self.refresh_results()
+        msg = ""
         if warnings:
-            messagebox.showinfo(APP_NAME, "Saved. Check before posting:\n\n" + "\n".join(f"• {w}." for w in warnings))
+            msg += "Check before posting:\n\n" + "\n".join(f"• {w}." for w in warnings)
+        if notes:
+            shown = notes if len(notes) <= 1500 else notes[:1500].rstrip() + "…"
+            msg += ("\n\n" if msg else "") + (f"The AI chat's notes (kept out of the timestamps, saved as "
+                                               f"{core.notes_path(out).name}):\n\n{shown}")
+        if msg:
+            messagebox.showinfo(APP_NAME, "Saved. " + msg)
 
     def delete_package(self):
         path = self._selected_package()
