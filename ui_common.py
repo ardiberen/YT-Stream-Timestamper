@@ -175,8 +175,51 @@ def help_toggle(parent, target) -> ctk.CTkButton:
 
 
 WHEEL_STEP = 90  # logical px the page moves per mouse-wheel notch
-GLIDE_MS = 12  # time between glide frames
+GLIDE_MS = 16  # time between glide frames (about 60 a second)
 GLIDE_SHARE = 0.4  # share of the remaining distance covered each frame
+SMOOTH_SCROLL = True  # Settings -> App -> Smooth scrolling; off = each wheel notch jumps there in one step
+SHIFT_MASK = 0x0001  # the Shift bit of a Tk event's state
+
+
+class _NoRedraw:
+    """Windows only: while a scrolling page moves, stop Windows painting it, then repaint it all at once.
+
+    Every box and button on a page is its own little window. When the page moves, Windows normally repaints each
+    one separately as it goes, so for a moment pieces show in their old and new places at once (the smeared,
+    doubled boxes). With painting paused, everything moves first and the page is drawn once at the new place.
+    Anything that goes wrong here just means the old behaviour."""
+
+    _api = None
+
+    def __init__(self, widget):
+        self.hwnd = 0
+        if not sys.platform.startswith("win"):
+            return
+        try:
+            if _NoRedraw._api is None:
+                import ctypes
+                _NoRedraw._api = ctypes.windll.user32
+            self.hwnd = int(widget.winfo_id())
+        except Exception:  # noqa: BLE001
+            self.hwnd = 0
+
+    def __enter__(self):
+        if self.hwnd:
+            try:
+                self._api.SendMessageW(self.hwnd, 0x000B, 0, 0)  # WM_SETREDRAW off
+            except Exception:  # noqa: BLE001
+                self.hwnd = 0
+        return self
+
+    def __exit__(self, *exc):
+        if self.hwnd:
+            try:
+                self._api.SendMessageW(self.hwnd, 0x000B, 1, 0)  # WM_SETREDRAW on
+                # RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW | RDW_FRAME
+                self._api.RedrawWindow(self.hwnd, None, None, 0x0001 | 0x0004 | 0x0080 | 0x0100 | 0x0400)
+            except Exception:  # noqa: BLE001
+                pass
+        return False
 
 
 class ScrollFrame(ctk.CTkScrollableFrame):
@@ -220,7 +263,9 @@ class ScrollFrame(ctk.CTkScrollableFrame):
         return False
 
     def _on_wheel(self, event):
-        if getattr(self, "_shift_pressed", False) or not self._wheel_is_mine(event.widget):
+        # Shift+wheel is sideways scrolling. Read Shift from the event itself: CustomTkinter's own flag misses a
+        # Shift let go while another window had focus (Win+Shift+S, Alt+Shift), and the wheel then stopped working.
+        if int(getattr(event, "state", 0) or 0) & SHIFT_MASK or not self._wheel_is_mine(event.widget):
             return
         canvas = self._parent_canvas
         if tuple(canvas.yview()) == (0.0, 1.0):
@@ -245,8 +290,19 @@ class ScrollFrame(ctk.CTkScrollableFrame):
             return
         start = self._glide_target if self._glide_target is not None else canvas.canvasy(0)
         self._glide_target = max(0.0, min(room, start + pixels))
+        if not SMOOTH_SCROLL:
+            target, self._glide_target = self._glide_target, None
+            self._move_to(target / total)
+            return
         if self._glide_job is None:
             self._glide()
+
+    def _move_to(self, fraction: float) -> None:
+        canvas = self._parent_canvas
+        with _NoRedraw(canvas):
+            canvas.yview_moveto(fraction)
+            canvas.update_idletasks()  # move everything before anything is painted
+        canvas.update_idletasks()  # then draw it all at the new place
 
     def _glide(self):
         self._glide_job = None
@@ -258,14 +314,13 @@ class ScrollFrame(ctk.CTkScrollableFrame):
         cur = canvas.canvasy(0)
         left = target - cur
         if abs(left) <= 1.5:
-            canvas.yview_moveto(target / total)
+            self._move_to(target / total)
             self._glide_target = None
             return
         step = left * GLIDE_SHARE
         if abs(step) < 1:
             step = 1 if left > 0 else -1
-        canvas.yview_moveto((cur + step) / total)
-        canvas.update_idletasks()  # paint everything at the new position together (avoids torn redraws)
+        self._move_to((cur + step) / total)
         self._glide_job = self.after(GLIDE_MS, self._glide)
 
 

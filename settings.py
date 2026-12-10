@@ -70,6 +70,7 @@ def fmt_num(v) -> str:
 DEFAULTS = {
     "setup_done": False,  # first-run wizard finished
     "appearance": "System",  # System / Light / Dark
+    "smooth_scroll": True,  # glide when scrolling with the mouse wheel; off = jump in one step
     "api_key": "",  # plain text in memory only; saved to disk encrypted as api_key_enc when possible
     "api_key_enc": "",
     "model": "gemini-4-hydrogen",

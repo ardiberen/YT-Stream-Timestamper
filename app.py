@@ -169,6 +169,8 @@ class App(ctk.CTk):
         self.v_skip = bv(value=s["skip_existing"])
         self.v_raw = bv(value=s["save_transcript"])
         self.v_appearance = sv(value=str(s.get("appearance", "System")).capitalize())
+        self.v_smooth = bv(value=bool(s.get("smooth_scroll", True)))
+        ui.SMOOTH_SCROLL = bool(self.v_smooth.get())
         self.v_check_updates = bv(value=bool(s.get("check_updates", True)))
         self.v_preset = sv(value=NO_PRESET)
         self.v_is_default = bv(value=False)
@@ -1152,6 +1154,10 @@ class App(ctk.CTk):
         r = srow(i, 0, "Appearance", ctk.CTkOptionMenu(i, values=["System", "Light", "Dark"],
                                                         variable=self.v_appearance, width=130, height=34,
                                                         command=self.change_appearance))
+        r = srow(i, r, "Scrolling", ctk.CTkCheckBox(i, text="Smooth scrolling", variable=self.v_smooth,
+                                                     font=ui.font(13), command=self.change_smooth_scroll),
+                 "On: pages glide when you use the mouse wheel. Off: each notch jumps straight there in one step, "
+                 "which is lighter on slower PCs and large screens.")
         af = ctk.CTkFrame(i, fg_color="transparent")
         ui.button(af, "Run setup again", lambda: self.open_wizard(), kind="secondary").pack(side="left")
         ui.button(af, "Open settings folder", lambda: ui.open_path(str(store.app_dir())),
@@ -1519,6 +1525,7 @@ class App(ctk.CTk):
         s["skip_existing"] = bool(self.v_skip.get())
         s["save_transcript"] = bool(self.v_raw.get())
         s["appearance"] = self.v_appearance.get()
+        s["smooth_scroll"] = bool(self.v_smooth.get())
         s["files_only"] = bool(self.v_files_only.get())
         s["check_updates"] = bool(self.v_check_updates.get())
         s["auto_runs"] = bool(self.v_auto.get())
@@ -1559,6 +1566,10 @@ class App(ctk.CTk):
         except Exception:  # noqa: BLE001
             pass
         self.destroy()
+
+    def change_smooth_scroll(self):
+        ui.SMOOTH_SCROLL = bool(self.v_smooth.get())
+        self.persist()
 
     def change_appearance(self, value: str):
         self.v_appearance.set(value)
@@ -2436,6 +2447,12 @@ def config_log_tags(box):
 
 def append_log_line(box, line: str, level: str):
     box.configure(state="normal")
+    try:  # keep the box as long as the kept log, so a long run (say a live stream) doesn't slow it down
+        extra = int(box.index("end-1c").split(".")[0]) - MAX_LOG_LINES
+        if extra > 200:
+            box.delete("1.0", f"{extra + 1}.0")
+    except Exception:  # noqa: BLE001
+        pass
     if level in ("warn", "error", "ok"):
         box.insert("end", line + "\n", level)
     else:
