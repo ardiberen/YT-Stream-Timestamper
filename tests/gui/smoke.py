@@ -530,4 +530,83 @@ e.check_updates(manual=True)
 pump(timeout=2)
 check(e.s["last_update_check"] == before and e.s["update_available"] != "8.8.8",
       "local build (no repo): starts fine, never checks")
+print("20. scrolling")
+import ui_common as uic  # noqa: E402
+
+
+class _Canvas:
+    def __init__(self):
+        self.y, self.moves = 0.0, []
+
+    def yview(self):
+        return (self.y / 2000, (self.y + 500) / 2000)
+
+    def canvasy(self, _):
+        return self.y
+
+    def bbox(self, _):
+        return (0, 0, 800, 2000)
+
+    def winfo_height(self):
+        return 500
+
+    def winfo_id(self):
+        return 0
+
+    def yview_moveto(self, f):
+        self.y = f * 2000
+        self.moves.append(f)
+
+    def update_idletasks(self):
+        pass
+
+
+class _Ev:
+    def __init__(self, state=0, delta=-120):
+        self.state, self.delta, self.num, self.widget = state, delta, 5, None
+
+
+sf = object.__new__(uic.ScrollFrame)
+sf._parent_canvas, sf._glide_target, sf._glide_job = _Canvas(), None, None
+sf._wheel_is_mine = lambda w: True
+sf.after = lambda ms, fn: None
+sf._shift_pressed = True  # CustomTkinter's flag stuck after Shift was let go in another window
+uic.SMOOTH_SCROLL = False
+sf._on_wheel(_Ev())
+check(sf._parent_canvas.y > 0, "the wheel still scrolls when CustomTkinter thinks Shift is held: %r" % sf._parent_canvas.y)
+y = sf._parent_canvas.y
+sf._on_wheel(_Ev(state=uic.SHIFT_MASK))
+check(sf._parent_canvas.y == y, "Shift really held: no up-and-down scrolling")
+n = len(sf._parent_canvas.moves)
+sf._on_wheel(_Ev())
+check(len(sf._parent_canvas.moves) == n + 1, "smooth scrolling off: one notch is one move")
+uic.SMOOTH_SCROLL = True
+sf._on_wheel(_Ev())
+check(sf._glide_target is not None or sf._parent_canvas.moves, "smooth scrolling on: it glides")
+
+lines = []
+
+
+class _Box:
+    def configure(self, **kw):
+        pass
+
+    def insert(self, _at, text, *tags):
+        lines.extend(text.splitlines())
+
+    def see(self, _):
+        pass
+
+    def index(self, _):
+        return f"{len(lines) + 1}.0"
+
+    def delete(self, a, b):
+        del lines[:int(b.split(".")[0]) - 1]
+
+
+for k in range(appmod.MAX_LOG_LINES + 300):
+    appmod.append_log_line(_Box(), f"line {k}", "info")
+check(len(lines) <= appmod.MAX_LOG_LINES + 201 and lines[-1] == f"line {appmod.MAX_LOG_LINES + 299}",
+      "the log box is trimmed on long runs: %d lines" % len(lines))
+
 print("\nALL SMOKE CHECKS PASSED")
