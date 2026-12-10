@@ -108,6 +108,12 @@ check("00:00 – Intro – Intro summary" in a.preview_box.buf, "intro summary o
 a.fv["intro_summary"].set(False)
 check("Intro summary" not in a.preview_box.buf, "and back")
 a.fv["chapters"].set(False)
+a.fv["known_names"].set("Jon (host), Ardiberen (chatter)")
+a.collect()
+check(core.RunConfig.from_settings(a.s).known_names == "Jon (host), Ardiberen (chatter)",
+      "Known names are saved and reach the run")
+a.fv["known_names"].set("")
+a.collect()
 
 print("3. run with a link: logged out")
 a.show_page("run")
@@ -425,9 +431,14 @@ messagebox.CALLS.clear()
 a.paste_answer()  # still the text for the AI chat on the clipboard
 check(messagebox.CALLS and "copy the answer first" in messagebox.CALLS[-1][1] and os.path.exists(pkg),
       "pasting before copying the chat's answer explains what to do")
-clip["text"] = "Here you go:\n\nTimestamps:\n\n00:00:05 – Caller – Christian – Length: ~5 minutes\n"
+clip["text"] = ("Here you go:\n\nTimestamps:\n\n00:00:05 – Caller – Christian – Length: ~5 minutes\n\n\n.\n\n"
+                "Notes:\n- The caller's name was unclear.\n- I counted the break as an announcement.\n")
+messagebox.CALLS.clear()
 a.paste_answer()
 res = a._selected_result
+check(messagebox.CALLS and "name was unclear" in messagebox.CALLS[-1][1], "the chat's notes are shown after pasting")
+check(Path(res).with_name(Path(res).stem + core.NOTES_SUFFIX).exists(), "and saved next to the result")
+check("unclear" not in Path(res).read_text(encoding="utf-8"), "and kept out of the timestamps")
 check(res.endswith("[hhhhhhhhhhh].txt") and not os.path.exists(pkg), "the answer is saved as the result")
 check(a._result_bar.gridded and not a._package_bar.gridded, "the normal result buttons are back")
 check(a.view_box.tags.get("ts_link"), "its times are clickable")

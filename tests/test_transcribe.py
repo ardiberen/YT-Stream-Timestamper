@@ -35,6 +35,7 @@ class FakeModel:
 
     def transcribe(self, samples, **kw):
         self.calls += 1
+        self.kw = kw
         secs = len(samples) / tr.SAMPLE_RATE
         return iter([Seg(t, t + 2, f"words at {t}") for t in range(0, int(secs), 10)]), None
 
@@ -84,6 +85,14 @@ class TranscribeTests(unittest.TestCase):
         self.assertEqual(len(lines), 3 + 3 + 3 + 1)
         self.assertEqual(sorted(p.name for p in f.parent.iterdir()), ["rec.srt"])  # partial + progress cleaned up
 
+
+    def test_hotwords(self):
+        m = FakeModel()
+        tr.transcribe(str(self.rec), str(self.out), model=m, hotwords="Jon, Ardiberen")
+        self.assertEqual(m.kw.get("hotwords"), "Jon, Ardiberen")
+        m = FakeModel()
+        tr.transcribe(str(self.rec), str(self.out), model=m)
+        self.assertNotIn("hotwords", m.kw)
     def test_stop_then_continue(self):
         stop = threading.Event()
 
