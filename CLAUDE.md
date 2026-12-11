@@ -25,3 +25,10 @@ Stop there. Publishing is the owner's step: it starts `.github/workflows/release
 the app. Give the owner the draft's link, or, if no draft could be made, this link with the tag and title filled
 in, and say to paste the release notes file into the description and press **Publish release**:
 `https://github.com/ardiberen/YT-Stream-Timestamper/releases/new?tag=v<version>&target=main&title=v<version>`
+
+## Commit identity (the owner's standing instruction)
+
+Sign every commit as the owner, not as Claude: before the first commit of a session, run
+`git config user.name ardiberen` and `git config user.email 308512522+ardiberen@users.noreply.github.com`.
+Leave out any `Co-Authored-By: Claude` or `Claude-Session` lines in commit messages, and any "Generated with
+Claude Code" line in pull request descriptions.
