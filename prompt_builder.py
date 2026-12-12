@@ -25,7 +25,7 @@ DEFAULT_FORM = {
     "chapters": True,  # add a 00:00 first line so YouTube makes chapters from a description
     "chapter_intro": "Intro",
     "known_names": "",  # names and handles that may come up, as spelling hints ("Jon (host), Hospital Sushi")
-    "intro_summary": False,  # the 00:00 line also says what the intro is about ("00:00 – Intro – Topics ...")
+    "intro_summary": True,  # the 00:00 line also says what the intro is about ("00:00 – Intro – Topics ...")
 }
 
 INTRO_SUMMARY_CHARS = 150
