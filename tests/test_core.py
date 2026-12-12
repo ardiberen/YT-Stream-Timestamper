@@ -485,7 +485,9 @@ class PromptBuilderTests(unittest.TestCase):
         for name in self.pb.BUILTIN_PRESETS:  # every built-in preset starts with chapters on
             f = self.pb.builtin_form(name)
             self.assertTrue(f["chapters"], name)
-            self.assertIn('"00:00 – Intro" exactly', self.pb.build_prompt(f), name)
+            self.assertTrue(f["intro_summary"], name)  # the intro summary is on by default too
+            self.assertIn("00:00 – Intro – Intro summary", self.pb.build_prompt(f), name)
+            self.assertIn('"00:00 – Intro" exactly', self.pb.build_prompt({**f, "intro_summary": False}), name)
         f["chapters"] = False
         self.assertNotIn("00:00 –", self.pb.build_prompt(f))
         f["chapters"] = True
@@ -1883,7 +1885,7 @@ class HostSegmentsTests(ExtraCallsTests):
     def test_without_the_intro_summary_early_host_segments_stay(self):
         early = {"segments": [{"start": "00:04:33", "end": "00:11:30", "host": "John", "type": "Announcement",
                                "summary": "Bingo"}], "results": []}
-        sm, _ = self.run_with([json.dumps(early)])
+        sm, _ = self.run_with([json.dumps(early)], form={**self.FORM, "intro_summary": False})
         text = Path(sm["saved"][0]).read_text(encoding="utf-8")
         self.assertIn("00:00 – Intro\n", text)
         self.assertIn("00:04:33 – John – Announcement", text)
@@ -2020,9 +2022,9 @@ class LiteHelperTests(unittest.TestCase):
         self.assertIn("{min_minutes}", p)
 
     def test_intro_summary_prompts(self):
-        on = {**self.FORM, "intro_summary": True}
-        self.assertIn('"00:00 – Intro" exactly', pb.build_prompt(self.FORM))  # off: unchanged
-        self.assertNotIn('"intro"', pb.build_data_prompt(self.FORM))
+        on, off = {**self.FORM, "intro_summary": True}, {**self.FORM, "intro_summary": False}
+        self.assertIn('"00:00 – Intro" exactly', pb.build_prompt(off))  # off: unchanged
+        self.assertNotIn('"intro"', pb.build_data_prompt(off))
         p = pb.build_prompt(on)
         self.assertIn("00:00 – Intro – Intro summary", p)
         self.assertIn("up to about 150 characters", p)
@@ -2031,7 +2033,7 @@ class LiteHelperTests(unittest.TestCase):
         self.assertNotIn('"intro"', pb.build_data_prompt(pb.extra_form(on, 8)))  # the extra calls search
         self.assertNotIn("Intro summary", pb.build_prompt({**on, "chapters": False}))
         self.assertIn("part of the intro", pb.build_chat_extras(on, host_minutes=4))
-        self.assertNotIn("part of the intro", pb.build_chat_extras(self.FORM, host_minutes=4))
+        self.assertNotIn("part of the intro", pb.build_chat_extras(off, host_minutes=4))
         self.assertEqual(core.parse_intro('{"intro": " Show  news ", "segments": []}'), "Show news")
         self.assertEqual(core.parse_intro("not json"), "")
         self.assertEqual(pb.add_intro_summary("00:00 – Intro – Old\n", on, "New"), "00:00 – Intro – Old\n")
