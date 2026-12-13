@@ -6,6 +6,8 @@ import subprocess
 import sys
 import webbrowser
 
+import tkinter
+
 import customtkinter as ctk
 
 from version import APP_VERSION
@@ -331,6 +333,10 @@ def ask_choice(parent, title: str, message: str, options: list[tuple[str, str, s
     shown as a tick box above the buttons. select: optional (text, StringVar, values, hint) shown as a drop-down
     row above the tick box, or a list of them for several rows."""
     win = ctk.CTkToplevel(parent)
+    try:
+        win.withdraw()  # shown once it's built and placed over the app, so it never opens on another screen
+    except Exception:  # noqa: BLE001
+        pass
     win.title(title)
     win.configure(fg_color=CONTENT_BG)
     win.resizable(False, False)
@@ -358,7 +364,16 @@ def ask_choice(parent, title: str, message: str, options: list[tuple[str, str, s
 
     for key, text, kind in options:
         button(row, text, lambda k=key: pick(k), kind=kind).pack(side="left", padx=(8, 0))
+    main = next((k for k, _t, kind in options if kind == "primary"), None)
+    if main is not None:
+        win.bind("<Return>", lambda e: pick(main))  # Enter picks the blue button
+    win.bind("<Escape>", lambda e: win.destroy())
     win.protocol("WM_DELETE_WINDOW", win.destroy)
+    place_over(win, parent)
+    try:
+        win.deiconify()
+    except Exception:  # noqa: BLE001
+        pass
     win.after(50, lambda: (win.lift(), win.focus_force()))
     try:
         win.grab_set()
@@ -366,6 +381,23 @@ def ask_choice(parent, title: str, message: str, options: list[tuple[str, str, s
         pass
     parent.wait_window(win)
     return answer[0]
+
+
+def place_over(win, parent) -> None:
+    """Put a small window in the middle of the app's window (upper third), on the same screen as the app.
+
+    Left to Windows, a new window can open on another screen; if that screen has a different display scale,
+    CustomTkinter redraws the whole window at the new size a moment later, and clicks made meanwhile are lost."""
+    try:
+        win.update_idletasks()
+        w, h = win.winfo_reqwidth(), win.winfo_reqheight()
+        px, py = parent.winfo_rootx(), parent.winfo_rooty()
+        pw, ph = parent.winfo_width(), parent.winfo_height()
+        x = px + max(0, (pw - w) // 2)
+        y = py + max(0, (ph - h) // 3)
+        tkinter.Wm.wm_geometry(win, f"+{x}+{y}")  # position only (CustomTkinter's geometry() rescales sizes)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def work_area(win) -> tuple[int, int, int, int]:

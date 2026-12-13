@@ -1648,19 +1648,33 @@ class App(ctk.CTk):
         self.v_preset.set(selected if selected in labels else NO_PRESET)
         self.v_is_default.set(bool(selected) and selected == self.s.get("default_prompt", ""))
 
+    def _known_names_now(self) -> str:
+        """The Known names in the box, or (at startup, before the box is filled) the ones saved last time."""
+        now = self.fv["known_names"].get().strip()
+        if now:
+            return self.fv["known_names"].get()
+        saved = self.s.get("form")
+        return str(saved.get("known_names") or "") if isinstance(saved, dict) else ""
+
     def _apply_preset(self, label: str):
+        # Known names are the person's own list, not part of a preset: a preset without any keeps them
+        names = self._known_names_now()
         if label.startswith(pb.BUILTIN_PREFIX):
             form = pb.builtin_form(label[len(pb.BUILTIN_PREFIX):])
             for keep in ("show", "description"):  # don't make the user retype their show name
                 if self.fv[keep].get().strip():
                     form[keep] = self.fv[keep].get()
+            form["known_names"] = names
             self._apply_state(form, False)
             return
         p = self.s["prompts"].get(label)
         if isinstance(p, str):  # preset saved by an older version
-            self._apply_state({}, True, p)
+            self._apply_state({"known_names": names}, True, p)
         elif isinstance(p, dict):
-            self._apply_state(p.get("form", {}), p.get("mode") == "advanced", p.get("text", ""))
+            form = dict(p.get("form") or {})
+            if not str(form.get("known_names") or "").strip():
+                form["known_names"] = names
+            self._apply_state(form, p.get("mode") == "advanced", p.get("text", ""))
 
     def _load_initial_prompt(self):
         s, labels = self.s, self._labels()
