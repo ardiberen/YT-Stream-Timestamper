@@ -495,12 +495,21 @@ a.v_key.set("GOODKEY")
 a.show_page("run")
 
 print("8. relaunch")
+first_builtin = appmod.pb.BUILTIN_PREFIX + next(iter(appmod.pb.BUILTIN_PRESETS))
+a.on_preset_chosen(first_builtin)
+a.v_preset.set(first_builtin)
+a.s["default_prompt"] = first_builtin  # "Start with this preset" ticked on a built-in preset
+a.fv["known_names"].set("Jon (host), Ardiberen (chatter)")
 a._on_close()
 saved = json.loads(settings.settings_path().read_text())
 check(saved["max_per_run"] == 15, "settings saved")
 b = appmod.App()
 pump()
 check(b.wizard is None and not b.banner.gridded, "no wizard or banner on second launch")
+check(b.fv["known_names"].get() == "Jon (host), Ardiberen (chatter)", "Known names kept after a restart with a "
+      "start-up preset: %r" % b.fv["known_names"].get())
+b.on_preset_chosen(appmod.pb.BUILTIN_PREFIX + list(appmod.pb.BUILTIN_PRESETS)[1])
+check(b.fv["known_names"].get() == "Jon (host), Ardiberen (chatter)", "and when picking another preset")
 print("9. update notice")
 UPD["result"] = ("newer", "9.9.9")
 messagebox.ANSWERS["askyesno"] = False
