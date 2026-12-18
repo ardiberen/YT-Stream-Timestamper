@@ -105,6 +105,7 @@ class App(ctk.CTk):
         self.caption_files: list[str] = []
         self._log_lines: list[tuple[str, str]] = []  # (line, level) of the current/last run
         self.log_window: LogWindow | None = None
+        self._opened_at = time.time()
         self.runlog = runlog.RunLog()
         self._split_placed = False
         self._split_h = 0
@@ -308,6 +309,8 @@ class App(ctk.CTk):
             self.refresh_results()
         if key == "queue":
             self.refresh_queue()
+        if key == "run":
+            self.after(50, self._redraw_banner)
         self.refresh_status()
 
     # ------------------------------------------------------------------ Run page
@@ -327,6 +330,7 @@ class App(ctk.CTk):
         ui.button(self.banner, "✕", self.hide_banner, kind="ghost", width=36).grid(row=0, column=2, padx=(0, 8))
         self.banner.grid(row=0, column=0, sticky="ew", pady=(0, 14))
         self.banner.grid_remove()
+        self.banner.bind("<Map>", self._redraw_banner, add="+")  # drawn again each time it comes into view
 
         # links on top, controls + Activity below, with a grab handle between them to drag up or down
         self._run_body = body
@@ -756,13 +760,42 @@ class App(ctk.CTk):
     # ---- the automatic runs
     def _auto_tick(self):
         self.after(AUTO_TICK_MS, self._auto_tick)
+        self._ticks = getattr(self, "_ticks", 0) + 1
+        if self._ticks % 30 == 1:  # about every half hour
+            self._check_resources()
         try:
             self._maybe_auto_run()
         except Exception as e:  # noqa: BLE001  (never let the timer die)
             self._append_log(f"Queue: {e}", "warn")
 
+    def _check_resources(self):
+        """Note how much of Windows' drawing budget the app uses in logs/resources.txt (so a slow leak can be found
+        from the file), put the app's icon back, and say so in the Activity log if it's running low."""
+        try:
+            ui.apply_window_icon(self)
+        except Exception:  # noqa: BLE001
+            pass
+        res = ui.gui_resources()
+        if res is None:
+            return
+        gdi, user = res
+        hours = (time.time() - getattr(self, "_opened_at", time.time())) / 3600
+        try:
+            path = runlog.log_dir() / "resources.txt"
+            lines = path.read_text(encoding="utf-8").splitlines()[-499:] if path.exists() else []
+            lines.append(f"{time.strftime('%Y-%m-%d %H:%M')}  {ui.VERSION}  open {hours:.1f} h  "
+                         f"GDI {gdi}  USER {user}  page {self.current_page}")
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
+        if max(gdi, user) > 7000 and not getattr(self, "_warned_resources", False):
+            self._warned_resources = True
+            self._append_log("Windows is running low on drawing resources for this app (text or icons may stop "
+                             "showing). Restarting the app fixes it. Please send the developer the file "
+                             "logs\\resources.txt from the settings folder.", "warn")
+
     def _busy(self) -> bool:
-        return bool((self.worker and self.worker.is_alive()) or self._transcribing
+        return bool((self.worker and self.worker.is_alive()) or getattr(self, "_run_open", False) or self._transcribing
                     or (self._tr_thread and self._tr_thread.is_alive()))
 
     def _maybe_auto_run(self, manual: bool = False):
@@ -1246,6 +1279,7 @@ class App(ctk.CTk):
     def show_banner(self, text: str, kind: str = "warn", button: str | None = None, command=None,
                     is_update: bool = False):
         self._banner_visible, self._banner_is_update = True, is_update
+        self._banner_texts = (text, button if button and command else "")
         self.banner.configure(fg_color={"error": ui.BANNER_ERROR, "warn": ui.BANNER_WARN}.get(kind, ui.CARD_BG))
         self.banner_lbl.configure(text=text)
         if button and command:
@@ -1262,6 +1296,20 @@ class App(ctk.CTk):
             if button and command:
                 self.banner_btn.configure(text=button)
         except Exception:  # noqa: BLE001  (never let a redraw problem stop a message)
+            pass
+        self.after(300, self._redraw_banner)
+
+    def _redraw_banner(self, _event=None):
+        """Set the banner's text again, so it's drawn even if it was set while the Run page wasn't showing (say a
+        Queue run finished while another page was open, or the app was minimized)."""
+        if not getattr(self, "_banner_visible", False):
+            return
+        text, button = getattr(self, "_banner_texts", ("", ""))
+        try:
+            self.banner_lbl.configure(text=text)
+            if button:
+                self.banner_btn.configure(text=button)
+        except Exception:  # noqa: BLE001
             pass
 
     def hide_banner(self):
@@ -2125,9 +2173,13 @@ class App(ctk.CTk):
         )
 
         def work():
-            summary = runner.run()
-            self.q.put(("finished", summary))
+            summary = {**core.new_summary(), "failed": 1, "error": "The run stopped unexpectedly."}
+            try:
+                summary = runner.run()
+            finally:  # always report back, or the app would think the run never ended
+                self.q.put(("finished", summary))
 
+        self._run_open = True  # until its "finished" message is handled (the thread ends a moment before that)
         self.worker = threading.Thread(target=work, daemon=True)
         self.worker.start()
         return True
@@ -2353,6 +2405,7 @@ class App(ctk.CTk):
         try:
             self._finish_run_ui(sm)
         finally:
+            self._run_open = False
             self.runlog.close()
 
     def _finish_run_ui(self, sm: dict):
@@ -2497,7 +2550,15 @@ class LogWindow(ctk.CTkToplevel):
         self.config_tags()
         for line, level in app._log_lines:
             append_log_line(self.box, line, level)
+        self.protocol("WM_DELETE_WINDOW", self._close)
         self.after(250, self.lift)
+
+    def _close(self):
+        self.destroy()
+        try:  # closing a window can leave the app's taskbar icon on the default one
+            ui.apply_window_icon(self.app)
+        except Exception:  # noqa: BLE001
+            pass
 
     def config_tags(self):
         config_log_tags(self.box)

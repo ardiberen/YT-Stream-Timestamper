@@ -486,6 +486,13 @@ def pb_hotwords(names: str) -> str:
     return pb.whisper_hotwords(names)
 
 
+def new_summary() -> dict:
+    """A run's summary before anything has happened."""
+    return {"done": 0, "skipped": 0, "failed": 0, "waiting": 0, "paused": 0, "stopped": False, "blocked": False,
+            "api_key_problem": False, "daily_limit": False, "error": "", "saved": [], "needs_file": [],
+            "capped": 0, "outcomes": {}, "waiting_list": []}
+
+
 def build_system_prompt(prompt: str, min_segment_minutes: float, names: str = "") -> str:
     """The instructions as sent: {min_minutes} filled in, the Known names (spelling hints), then the safety note."""
     import prompt_builder as pb
@@ -2840,10 +2847,7 @@ class Runner:
 
     # ---- main loop
     def run(self) -> dict:
-        summary = {"done": 0, "skipped": 0, "failed": 0, "waiting": 0, "paused": 0, "stopped": False,
-                   "blocked": False,
-                   "api_key_problem": False, "daily_limit": False, "error": "", "saved": [], "needs_file": [],
-                   "capped": 0, "outcomes": {}, "waiting_list": []}
+        summary = new_summary()
         try:
             self._validate()
             problem = check_writable(self.cfg.output_dir)
