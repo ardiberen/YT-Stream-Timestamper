@@ -380,6 +380,10 @@ def ask_choice(parent, title: str, message: str, options: list[tuple[str, str, s
     except Exception:  # noqa: BLE001
         pass
     parent.wait_window(win)
+    try:  # a closed window can leave the app's taskbar icon on the default one
+        apply_window_icon(parent.winfo_toplevel())
+    except Exception:  # noqa: BLE001
+        pass
     return answer[0]
 
 
@@ -674,6 +678,21 @@ def set_app_id() -> None:
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("StreamTimestamper.App")
         except Exception:  # noqa: BLE001
             pass
+
+
+def gui_resources() -> tuple[int, int] | None:
+    """Windows only: (GDI objects, USER objects) this app is using now, or None. Windows stops drawing new text and
+    icons for a program at about 10,000 of either, so a number that keeps growing means something isn't freed."""
+    if not sys.platform.startswith("win"):
+        return None
+    try:
+        import ctypes
+
+        k32, u32 = ctypes.windll.kernel32, ctypes.windll.user32
+        proc = k32.GetCurrentProcess()
+        return int(u32.GetGuiResources(proc, 0)), int(u32.GetGuiResources(proc, 1))
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def apply_window_icon(win) -> None:
